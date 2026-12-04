@@ -14,6 +14,7 @@ use rune_kit::{
 use crate::engine::{BUSY, Job};
 use crate::local::{self, Status};
 use crate::models::{Engine, FAST_MODEL, Mode, Settings};
+use crate::updater;
 
 pub const SIZE: (f32, f32) = (480.0, 640.0);
 const SAVE_AFTER: f64 = 0.6;
@@ -130,6 +131,14 @@ impl SettingsUi {
         self.save_soon(tx);
     }
 
+    /// Restart to update: installs the waiting update, starts it, and quits.
+    pub fn restart_to_update(&mut self, tx: &mut Tx) {
+        match updater::restart() {
+            Ok(()) => tx.quit(),
+            Err(error) => self.status = Some((error, true)),
+        }
+    }
+
     fn save_soon(&mut self, tx: &mut Tx) {
         self.save_due = Some(tx.clock() + SAVE_AFTER);
         tx.wake_after(Duration::from_secs_f64(SAVE_AFTER));
@@ -188,6 +197,52 @@ pub fn poll(s: &mut SettingsUi, now: f64, _: &mut Tx) -> bool {
 }
 
 // -- view ------------------------------------------------------------------
+
+/// Updates: this version, what the updater is doing, and its button.
+fn updates_card(k: &Kit) -> El {
+    use updater::Status as U;
+    let gb = |bytes: u64| bytes as f64 / 1e6;
+    let status = updater::status();
+    let (detail, danger) = match &status {
+        U::Off(reason) => ((*reason).to_owned(), false),
+        U::Waiting => ("Checks for updates shortly after launch, then every hour.".to_owned(), false),
+        U::Checking => ("Checking for updates…".to_owned(), false),
+        U::Current => ("Up to date. Checks every hour.".to_owned(), false),
+        U::Available { version } => (format!("Version {version} is out. Rewording can't update itself in this folder."), false),
+        U::Downloading { version, done, total } => {
+            (format!("Downloading version {version}… {}% ({:.0} of {:.0} MB)", local::percent(*done, *total), gb(*done), gb(*total)), false)
+        }
+        U::Ready { version } => (format!("Version {version} is ready."), false),
+        U::Installed { version } => (format!("Version {version} is installed and starts next time."), false),
+        U::Failed(error) => (error.clone(), true),
+    };
+    let button = match &status {
+        U::Ready { .. } => Some(
+            Button::new("Restart to update").on_press_tx(|s: &mut SettingsUi, tx: &mut Tx| s.restart_to_update(tx)).build(k),
+        ),
+        U::Available { .. } => Some(
+            Button::new("Download update")
+                .variant(ButtonVariant::Outline)
+                .on_press_tx(|_: &mut SettingsUi, tx: &mut Tx| {
+                    let _ = tx.open_url(updater::RELEASES_PAGE);
+                })
+                .build(k),
+        ),
+        U::Waiting | U::Current | U::Failed(_) => Some(
+            Button::new("Check for updates")
+                .variant(ButtonVariant::Outline)
+                .on_press(|_: &mut SettingsUi| updater::check_now())
+                .build(k),
+        ),
+        U::Off(_) | U::Checking | U::Downloading { .. } | U::Installed { .. } => None,
+    };
+    let words = col()
+        .grow(1.0)
+        .gap(2.0)
+        .child(text(format!("Rewording {}", updater::VERSION)).font(k.ty.ui_medium).color(k.c.text_strong))
+        .child(text(detail).font(k.ty.text_xsmall).color(if danger { k.c.danger.fg } else { k.c.text_weak }).wrap());
+    card(k, vec![row().w_full().min_h(60.0).px(16.0).py(8.0).gap(16.0).center_y().child(words).children(button)])
+}
 
 fn setting(k: &Kit, title: &str, description: Option<&str>, control: El) -> El {
     let mut words = col().grow(1.0).gap(2.0).child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_strong));
@@ -505,6 +560,7 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         .child(card(k, basics))
         .child(section(k, "Model", model))
         .child(section(k, "Behaviour", behaviour))
+        .child(section(k, "Updates", updates_card(k)))
         .child(footer);
     let base = col().w_full().fill(k.c.bg_base).hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT).child(page);
     rune_kit::root(base, layer)

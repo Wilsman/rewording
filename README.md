@@ -67,10 +67,19 @@ OpenRouter is still there under Settings > Runs on, for bigger online models.
 - **Never pastes into the wrong window.** If you've moved to another window
   when the reply arrives, the result goes on your clipboard instead.
 
+## Updates
+
+Like Hex, Rewording updates itself. It checks this repo's latest release 10
+seconds after launch and then every hour (or at once with Settings > Check for
+updates). A newer version downloads in the background, and its size and
+SHA-256 are checked against GitHub's before it's kept. Settings and the tray
+menu then offer Restart to update; quitting installs it too, for next time.
+Builds run from `target\` and debug builds don't check. A copy in a folder it
+can't write to links to the download instead.
+
 ## Run
 
 ```powershell
-cd native
 cargo run --release
 ```
 
@@ -93,7 +102,7 @@ Developer tools:
 cargo test
 # Render a view headless (scenes: pill working|ready|swapping|error,
 # bubble reading|summary|answer|error,
-# settings default|downloading|missing|unloaded|failed|openrouter)
+# settings default|downloading|missing|unloaded|failed|openrouter|update-ready|update-downloading)
 target\release\rewording.exe --preview pill -- --snap pill.png --scene ready --theme light
 # Time the on-device model on fixture rewrites and explanations
 target\release\rewording.exe --local-bench
@@ -107,3 +116,21 @@ $env:REWORDING_HOTKEY = "ctrl+shift+f9"; $env:REWORDING_ENGINE = "openrouter"; $
 
 Rune is pinned to the same revision Hex uses. Its six `[patch.crates-io]`
 entries must move with it (see Rune's README, "Depending on Rune").
+
+## Releasing
+
+Bump `version` in `Cargo.toml`, commit, then:
+
+```powershell
+.\scripts\release.ps1 -Publish -NotesFile notes.md
+```
+
+It builds `dist\rewording-windows-x64.zip` (the name and layout the updater
+expects) with its own cargo cache under `target\dist`, so no path from your
+user profile ends up in the exe, and stops if the exe still contains your user
+name, profile path, PC name or git email. Then it tags HEAD, pushes, and
+publishes the GitHub release. Without `-Publish` it only builds and checks.
+
+To try an update end to end, serve a copy of the release JSON (`tag_name`,
+and an asset with `name`, `size`, `digest` and `browser_download_url`) and
+point a copy outside `target\` at it with `REWORDING_UPDATE_URL`.

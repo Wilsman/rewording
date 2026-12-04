@@ -22,6 +22,7 @@ mod store;
 mod targets;
 mod tray;
 mod ui;
+mod updater;
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -64,6 +65,12 @@ fn main() {
         local_bench();
         return;
     }
+    // Restart to update started this copy; the one it replaces is still quitting.
+    if args.get(1).map(String::as_str) == Some(updater::AFTER_UPDATE) {
+        if let Some(pid) = args.get(2).and_then(|pid| pid.parse().ok()) {
+            updater::wait_for(pid);
+        }
+    }
     if !rune::single_instance("dev.rewording.native") {
         return;
     }
@@ -81,7 +88,9 @@ fn main() {
     let mut app = App::new(spec)
         .windowless()
         .fit_content_height()
-        .window_options(WindowOptions { resizable: false, ..Default::default() });
+        .window_options(WindowOptions { resizable: false, ..Default::default() })
+        // Like Hex: quitting with an update waiting installs it for the next launch.
+        .on_quit(|_, _| updater::install_on_quit());
     let window = app.handle();
 
     let pill = app.overlay(popup("Rewording", pill::SIZE, pill::view), Pill::new(Some(jobs.clone())));
@@ -97,6 +106,11 @@ fn main() {
     let redraw = Mutex::new(window.clone());
     local::on_change(move || redraw.lock().unwrap_or_else(|p| p.into_inner()).update(|_, _| {}));
     let has_tray = tray::install(&shared_settings, window.clone());
+    let redraw = Mutex::new(window.clone());
+    updater::start(move || {
+        redraw.lock().unwrap_or_else(|p| p.into_inner()).update(|_, _| {});
+        tray::refresh_updates();
+    });
     let saved = shared_settings.lock().unwrap().clone();
     local::set_unload_after(saved.unload_after());
     let needs_setup = match saved.engine {

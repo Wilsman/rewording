@@ -47,6 +47,10 @@ const SETTINGS_SCENES: &[(&str, fn(&mut SettingsUi))] = &[
     }),
     ("failed", |_| local::set_status(ModelStatus::Failed("Not enough free space for the model: it needs 3.1 GB and C:\\Users\\you\\AppData\\Local\\Rewording\\models has 1.2 GB.".into()))),
     ("openrouter", |s| s.engine = Engine::OpenRouter),
+    ("update-ready", |_| crate::updater::preview(crate::updater::Status::Ready { version: "0.3.1".into() })),
+    ("update-downloading", |_| {
+        crate::updater::preview(crate::updater::Status::Downloading { version: "0.3.1".into(), done: 9_400_000, total: 25_500_000 })
+    }),
 ];
 
 fn kit_spec<S>(title: &'static str, size: (f32, f32), init: fn() -> S, view: fn(&S, &mut rune::Cx<S>) -> rune::El) -> AppSpec<S> {

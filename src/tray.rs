@@ -1,15 +1,19 @@
 //! The tray icon: a click opens settings; the menu picks the default action.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
 use crate::models::{Mode, Settings};
+use crate::updater;
 use crate::ui::settings::SettingsUi;
 
 const ICON: &[u8] = include_bytes!("../assets/tray-idle-32.rgba");
 
 static TRAY: OnceLock<Tray> = OnceLock::new();
+/// The default action the menu shows checked, as an index into `Mode::ALL`.
+static CURRENT: AtomicU8 = AtomicU8::new(0);
 
 fn menu(current: Mode) -> Vec<TrayItem> {
     let mut items = vec![TrayItem::action("settings", "Settings…"), TrayItem::Separator];
@@ -18,20 +22,30 @@ fn menu(current: Mode) -> Vec<TrayItem> {
         items.push(TrayItem::action(format!("mode:{}", mode.id()), format!("{mark}{}", mode.label())));
     }
     items.push(TrayItem::Separator);
+    if let updater::Status::Ready { version } = updater::status() {
+        items.push(TrayItem::action("update", format!("Restart to update to {version}")));
+    }
     items.push(TrayItem::action("quit", "Quit Rewording"));
     items
 }
 
 /// Moves the menu's check mark to `mode`.
 pub fn refresh(mode: Mode) {
+    CURRENT.store(Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0) as u8, Ordering::Relaxed);
     if let Some(tray) = TRAY.get() {
         tray.set_menu(menu(mode));
     }
 }
 
+/// Shows or hides Restart to update.
+pub fn refresh_updates() {
+    refresh(Mode::ALL[CURRENT.load(Ordering::Relaxed) as usize]);
+}
+
 /// Adds the icon. Without one (Explorer not running), the settings window opens instead.
 pub fn install(settings: &Arc<Mutex<Settings>>, window: AppHandle<SettingsUi>) -> bool {
     let current = settings.lock().unwrap_or_else(|p| p.into_inner()).default_mode;
+    CURRENT.store(Mode::ALL.iter().position(|m| *m == current).unwrap_or(0) as u8, Ordering::Relaxed);
     let spec = TraySpec::new("rewording", "Rewording", TrayIcon::rgba(32, 32, ICON.to_vec()))
         .tooltip("Rewording: highlight text and press the shortcut")
         .menu(menu(current));
@@ -39,6 +53,7 @@ pub fn install(settings: &Arc<Mutex<Settings>>, window: AppHandle<SettingsUi>) -
         TrayEvent::Activate { .. } => window.open(),
         TrayEvent::Menu(id) if id == "settings" => window.open(),
         TrayEvent::Menu(id) if id == "quit" => window.quit(),
+        TrayEvent::Menu(id) if id == "update" => window.update(|s, tx| s.restart_to_update(tx)),
         TrayEvent::Menu(id) => {
             if let Some(mode) = id.strip_prefix("mode:").and_then(Mode::from_id) {
                 window.update(move |s, tx| s.set_mode(mode, tx));
