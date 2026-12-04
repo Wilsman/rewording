@@ -1,13 +1,15 @@
-# Builds the release zip the in-app updater downloads, and with -Publish
-# uploads it as the GitHub release for the version in Cargo.toml.
+# Builds and checks the release zip the in-app updater downloads, or with
+# -Publish tags HEAD so the Release workflow builds and publishes it.
 #
-#   .\scripts\release.ps1            # build and check dist\rewording-windows-x64.zip
-#   .\scripts\release.ps1 -Publish   # also tag HEAD and publish the release
-#   .\scripts\release.ps1 -Publish -NotesFile notes.md   # with written notes
+#   .\scripts\release.ps1            # build, test and check dist\rewording-windows-x64.zip
+#   .\scripts\release.ps1 -Publish   # tag HEAD with Cargo.toml's version and push it
+#   .\scripts\release.ps1 -Publish -NotesFile notes.md   # with written release notes
 #
-# The updater takes the latest non-draft, non-prerelease release, reads the
-# zip's SHA-256 from GitHub's asset digest, and installs its rewording.exe,
-# so the zip's name and layout must stay as they are.
+# The Release workflow (.github/workflows/release.yml) runs this script
+# without -Publish on GitHub, then uploads the zip. The updater takes the
+# latest non-draft, non-prerelease release, reads the zip's SHA-256 from
+# GitHub's asset digest, and installs its rewording.exe, so the zip's name and
+# layout must stay as they are.
 param([switch]$Publish, [string]$NotesFile)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
@@ -15,14 +17,31 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $tag = "v$version"
 
+if ($Publish) {
+    if (git status --porcelain) { throw 'Commit your changes first: the release is tagged at HEAD.' }
+    if (git tag --list $tag) { throw "$tag already exists. Bump the version in Cargo.toml." }
+    if ($NotesFile) {
+        # A draft with the notes; the workflow adds the zip and publishes it.
+        gh release create $tag --draft --title "Rewording $tag" --notes-file $NotesFile
+        if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+    }
+    git tag $tag
+    git push origin HEAD $tag
+    if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
+    "Pushed $tag. The Release workflow builds and publishes it: gh run watch, or the repo's Actions tab."
+    return
+}
+
 # Compilers record source paths (Rust for panics, llama.cpp's C++ for its
-# asserts), and the usual cargo cache sits in the user's profile. Release
-# builds get their own cache and target folder under target\dist, so no path
-# names the user, and Rust's paths are mapped to short neutral ones too.
+# asserts), and the usual cargo cache and Rust toolchain sit in the user's
+# profile. Release builds get their own cache and target folder under
+# target\dist, so no path names the user, and Rust's paths are mapped to
+# short neutral ones too.
 $dist = Join-Path $PWD 'target\dist'
 $env:CARGO_HOME = Join-Path $dist 'cargo'
 $env:CARGO_TARGET_DIR = $dist
-$env:RUSTFLAGS = "--remap-path-prefix=$($env:CARGO_HOME)=cargo --remap-path-prefix=$PWD=rewording"
+$sysroot = (rustc --print sysroot).Trim()
+$env:RUSTFLAGS = "--remap-path-prefix=$($env:CARGO_HOME)=cargo --remap-path-prefix=$sysroot=rust --remap-path-prefix=$PWD=rewording"
 
 # A fresh llama.cpp build sometimes fails at vulkan-shaders-gen (MSB8066);
 # running it again gets past it.
@@ -31,6 +50,9 @@ foreach ($attempt in 1..3) {
     if ($LASTEXITCODE -eq 0) { break }
     if ($attempt -eq 3) { throw 'cargo build failed' }
 }
+# The tests share the release build's dependencies, so this is quick.
+cargo test --release
+if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
 $exe = Join-Path $PWD 'target\dist\release\rewording.exe'
 
 # Nothing that names this PC or its user goes out in the exe.
@@ -47,13 +69,3 @@ Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path README.md, LICENSE, $exe -DestinationPath $zip
 $hash = (Get-FileHash $zip).Hash.ToLower()
 "Built $zip for $tag ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB, sha256 $hash)"
-
-if (-not $Publish) { return }
-if (git status --porcelain) { throw 'Commit your changes first: the release is tagged at HEAD.' }
-if (git tag --list $tag) { throw "$tag already exists. Bump the version in Cargo.toml." }
-git tag $tag
-git push origin HEAD $tag
-$notes = if ($NotesFile) { @('--notes-file', $NotesFile) } else { @('--generate-notes') }
-gh release create $tag $zip --title "Rewording $tag" @notes
-if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
-"Published $tag. Running copies find it within the hour, or at once with Check for updates."

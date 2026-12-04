@@ -1,0 +1,89 @@
+# Builds the Windows release on GitHub when a version tag is pushed
+# (scripts/release.ps1 -Publish pushes one), then publishes it. Running
+# copies of Rewording find it within the hour.
+#
+# The zip goes up while the release is still a draft, and the release is
+# published after, so the updater never sees a release without its zip.
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+    branches: [ci/release-workflow] # TEMPORARY: build-only test run
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing tag to build again, for example v0.3.1
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install the Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1.8.1
+        with:
+          vulkan_version: 1.4.363.0
+          cache: true
+          stripdown: true
+
+      - name: Check the tag matches Cargo.toml
+        if: startsWith(env.TAG, 'v')
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:TAG -ne "v$version") { throw "Tag $env:TAG doesn't match Cargo.toml's version $version" }
+
+      # release.ps1 builds with its own cargo cache in target\dist; llama.cpp
+      # and its Vulkan shaders take most of the build, so keep it between runs.
+      - uses: actions/cache@v6
+        with:
+          path: target/dist
+          key: dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: dist-${{ runner.os }}-
+
+      - name: Build, test and check
+        shell: pwsh
+        run: ./scripts/release.ps1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rewording-windows-x64-${{ env.TAG }}
+          path: dist/rewording-windows-x64.zip
+          if-no-files-found: error
+
+      - name: Publish the release
+        if: startsWith(env.TAG, 'v')
+        shell: pwsh
+        run: |
+          $zip = 'dist/rewording-windows-x64.zip'
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # A draft with written notes (release.ps1 -NotesFile), or a rerun.
+            gh release upload $env:TAG $zip --clobber
+          } else {
+            gh release create $env:TAG --draft --title "Rewording $env:TAG" --generate-notes --verify-tag
+            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+            gh release upload $env:TAG $zip
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
+          gh release edit $env:TAG --draft=false
+          if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }
