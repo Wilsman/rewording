@@ -57,7 +57,9 @@ $exe = Join-Path $PWD 'target\dist\release\rewording.exe'
 
 # Nothing that names this PC or its user goes out in the exe.
 $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe))
-foreach ($needle in @($env:USERNAME, $HOME, $env:COMPUTERNAME, (git config user.email)) | Where-Object { $_ }) {
+# (No git email set, as on GitHub's runners, exits 1; that mustn't become this script's result.)
+$email = git config user.email
+foreach ($needle in @($env:USERNAME, $HOME, $env:COMPUTERNAME, $email) | Where-Object { $_ }) {
     if ($text.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
         throw "The exe contains '$needle'. Find where it comes from before releasing."
     }
@@ -69,3 +71,4 @@ Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path README.md, LICENSE, $exe -DestinationPath $zip
 $hash = (Get-FileHash $zip).Hash.ToLower()
 "Built $zip for $tag ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB, sha256 $hash)"
+exit 0

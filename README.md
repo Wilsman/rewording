@@ -122,14 +122,22 @@ entries must move with it (see Rune's README, "Depending on Rune").
 Bump `version` in `Cargo.toml`, commit, then:
 
 ```powershell
-.\scripts\release.ps1 -Publish -NotesFile notes.md
+.\scripts\release.ps1 -Publish -NotesFile notes.md   # notes optional; keep the file outside the repo
 ```
 
-It builds `dist\rewording-windows-x64.zip` (the name and layout the updater
-expects) with its own cargo cache under `target\dist`, so no path from your
-user profile ends up in the exe, and stops if the exe still contains your user
-name, profile path, PC name or git email. Then it tags HEAD, pushes, and
-publishes the GitHub release. Without `-Publish` it only builds and checks.
+That tags HEAD and pushes the tag. The Release workflow
+(`.github/workflows/release.yml`) then builds on GitHub: it runs
+`scripts/release.ps1`, which builds `dist\rewording-windows-x64.zip` (the
+name and layout the updater expects) with its own cargo cache under
+`target\dist`, runs the tests, and stops if the exe contains the build
+machine's user name, profile path, PC name or git email. The workflow uploads
+the zip to a draft release and then publishes it, so the updater never sees a
+release without its zip. With `-NotesFile` the draft carries your notes;
+without it GitHub writes them. To build a tag again, run the workflow from the
+Actions tab with that tag.
+
+`.\scripts\release.ps1` without `-Publish` does the same build and checks
+locally.
 
 To try an update end to end, serve a copy of the release JSON (`tag_name`,
 and an asset with `name`, `size`, `digest` and `browser_download_url`) and
