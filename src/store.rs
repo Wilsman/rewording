@@ -1,0 +1,204 @@
+//! Saved settings: `%APPDATA%\Rewording\settings.json`, the API key in Windows
+//! Credential Manager, and the launch-at-login entry.
+//!
+//! The first launch reads the Tauri app's settings (and shares its credential),
+//! so an existing install keeps its key, model and hotkey.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::models::{DEFAULT_HOTKEY, Engine, LEGACY_DEFAULT_MODEL, Mode, Settings};
+
+const KEYRING_SERVICE: &str = "dev.rewording.tauri-preview";
+const KEYRING_USER: &str = "openrouter-api-key";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "Rewording";
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Stored {
+    engine: Option<Engine>,
+    model: Option<String>,
+    hotkey: Option<String>,
+    default_mode: Option<Mode>,
+    custom_prompt: Option<String>,
+    launch_at_login: Option<bool>,
+    #[serde(alias = "restoreOriginalClipboard")]
+    restore_clipboard: Option<bool>,
+    summarize_outside_inputs: Option<bool>,
+    #[serde(alias = "showQuickSwitcher")]
+    show_switcher: Option<bool>,
+}
+
+fn app_data() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
+}
+
+fn settings_path() -> Option<PathBuf> {
+    app_data().map(|dir| dir.join("Rewording").join("settings.json"))
+}
+
+fn legacy_path() -> Option<PathBuf> {
+    app_data().map(|dir| dir.join("dev.rewording.tauri-preview").join("settings.json"))
+}
+
+fn read_stored() -> Stored {
+    [settings_path(), legacy_path()]
+        .into_iter()
+        .flatten()
+        .find_map(|path| std::fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Turns Tauri's `Control+Shift+Space` into Rune's `ctrl+shift+space`.
+pub fn normalize_hotkey(value: &str) -> String {
+    value
+        .split('+')
+        .map(|part| {
+            let part = part.trim().to_ascii_lowercase();
+            match part.as_str() {
+                "control" | "commandorcontrol" | "cmdorctrl" => "ctrl".to_owned(),
+                "option" => "alt".to_owned(),
+                "meta" | "win" | "windows" | "cmd" | "command" => "super".to_owned(),
+                _ => part,
+            }
+        })
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn env_value(key: &str) -> Option<String> {
+    std::env::var(key).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
+}
+
+#[cfg(windows)]
+fn credential() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|error| format!("Credential Manager is unavailable: {error}"))
+}
+
+#[cfg(windows)]
+fn load_api_key() -> String {
+    match credential().and_then(|entry| entry.get_password().map_err(|error| error.to_string())) {
+        Ok(key) => key,
+        Err(_) => env_value("OPENROUTER_API_KEY").unwrap_or_default(),
+    }
+}
+
+#[cfg(windows)]
+fn save_api_key(api_key: &str) -> Result<(), String> {
+    let entry = credential()?;
+    if api_key.is_empty() {
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(format!("Couldn't remove the API key: {error}")),
+        }
+    } else {
+        entry.set_password(api_key).map_err(|error| format!("Couldn't store the API key: {error}"))
+    }
+}
+
+pub fn load() -> Settings {
+    let stored = read_stored();
+    let defaults = Settings::default();
+    Settings {
+        engine: match env_value("REWORDING_ENGINE").as_deref() {
+            Some("openrouter") => Engine::OpenRouter,
+            Some("local") => Engine::Local,
+            _ => stored.engine.unwrap_or_default(),
+        },
+        api_key: load_api_key(),
+        model: env_value("REWORDING_MODEL")
+            .or(stored.model)
+            .or_else(|| env_value("MODEL"))
+            .filter(|model| model != LEGACY_DEFAULT_MODEL && !model.trim().is_empty())
+            .unwrap_or(defaults.model),
+        // REWORDING_HOTKEY lets a second copy run beside an installed one while developing.
+        hotkey: env_value("REWORDING_HOTKEY")
+            .or(stored.hotkey)
+            .map(|hotkey| normalize_hotkey(&hotkey))
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| DEFAULT_HOTKEY.into()),
+        default_mode: stored.default_mode.unwrap_or(defaults.default_mode),
+        custom_prompt: stored.custom_prompt.unwrap_or(defaults.custom_prompt),
+        launch_at_login: login_item_enabled(),
+        restore_clipboard: stored.restore_clipboard.unwrap_or(defaults.restore_clipboard),
+        summarize_outside_inputs: stored.summarize_outside_inputs.unwrap_or(defaults.summarize_outside_inputs),
+        show_switcher: stored.show_switcher.unwrap_or(defaults.show_switcher),
+    }
+}
+
+/// Saves everything; the key only when it changed, since Credential Manager is slow-ish.
+pub fn save(settings: &Settings, key_changed: bool) -> Result<(), String> {
+    let path = settings_path().ok_or("APPDATA isn't set, so settings can't be saved.")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("Couldn't create the settings folder: {error}"))?;
+    }
+    if key_changed {
+        save_api_key(settings.api_key.trim())?;
+    }
+    let stored = Stored {
+        engine: Some(settings.engine),
+        model: Some(settings.model.trim().into()),
+        hotkey: Some(settings.hotkey.clone()),
+        default_mode: Some(settings.default_mode),
+        custom_prompt: Some(settings.custom_prompt.trim().into()),
+        launch_at_login: Some(settings.launch_at_login),
+        restore_clipboard: Some(settings.restore_clipboard),
+        summarize_outside_inputs: Some(settings.summarize_outside_inputs),
+        show_switcher: Some(settings.show_switcher),
+    };
+    let json = serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?;
+    std::fs::write(&path, json).map_err(|error| format!("Couldn't save settings: {error}"))?;
+    set_login_item(settings.launch_at_login)
+}
+
+fn login_item_enabled() -> bool {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(RUN_KEY)
+        .and_then(|key| key.get_value::<String, _>(RUN_VALUE))
+        .is_ok()
+}
+
+fn set_login_item(enabled: bool) -> Result<(), String> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(RUN_KEY)
+        .map_err(|error| format!("Couldn't open Windows startup apps: {error}"))?;
+    if enabled {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        key.set_value(RUN_VALUE, &format!("\"{}\"", exe.display()))
+            .map_err(|error| format!("Couldn't add Rewording to startup apps: {error}"))
+    } else {
+        match key.delete_value(RUN_VALUE) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("Couldn't remove Rewording from startup apps: {error}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Stored, normalize_hotkey};
+
+    #[test]
+    fn tauri_accelerators_become_rune_shortcuts() {
+        assert_eq!(normalize_hotkey("Control+Shift+Space"), "ctrl+shift+space");
+        assert_eq!(normalize_hotkey("CommandOrControl+Alt+R"), "ctrl+alt+r");
+        assert_eq!(normalize_hotkey("ctrl+shift+space"), "ctrl+shift+space");
+    }
+
+    #[test]
+    fn tauri_settings_files_still_load() {
+        let stored: Stored =
+            serde_json::from_str(r#"{"model":"x","restoreOriginalClipboard":false,"showQuickSwitcher":false,"defaultMode":"concise"}"#)
+                .unwrap();
+        assert_eq!(stored.restore_clipboard, Some(false));
+        assert_eq!(stored.show_switcher, Some(false));
+        assert_eq!(stored.default_mode, Some(crate::models::Mode::Concise));
+    }
+}

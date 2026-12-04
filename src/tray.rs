@@ -1,0 +1,56 @@
+//! The tray icon: a click opens settings; the menu picks the default action.
+
+use std::sync::{Arc, Mutex, OnceLock};
+
+use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+
+use crate::models::{Mode, Settings};
+use crate::ui::settings::SettingsUi;
+
+const ICON: &[u8] = include_bytes!("../assets/tray-idle-32.rgba");
+
+static TRAY: OnceLock<Tray> = OnceLock::new();
+
+fn menu(current: Mode) -> Vec<TrayItem> {
+    let mut items = vec![TrayItem::action("settings", "Settings…"), TrayItem::Separator];
+    for mode in Mode::ALL {
+        let mark = if mode == current { "✓   " } else { "      " };
+        items.push(TrayItem::action(format!("mode:{}", mode.id()), format!("{mark}{}", mode.label())));
+    }
+    items.push(TrayItem::Separator);
+    items.push(TrayItem::action("quit", "Quit Rewording"));
+    items
+}
+
+/// Moves the menu's check mark to `mode`.
+pub fn refresh(mode: Mode) {
+    if let Some(tray) = TRAY.get() {
+        tray.set_menu(menu(mode));
+    }
+}
+
+/// Adds the icon. Without one (Explorer not running), the settings window opens instead.
+pub fn install(settings: &Arc<Mutex<Settings>>, window: AppHandle<SettingsUi>) -> bool {
+    let current = settings.lock().unwrap_or_else(|p| p.into_inner()).default_mode;
+    let spec = TraySpec::new("rewording", "Rewording", TrayIcon::rgba(32, 32, ICON.to_vec()))
+        .tooltip("Rewording: highlight text and press the shortcut")
+        .menu(menu(current));
+    let tray = Tray::new(spec, move |event| match event {
+        TrayEvent::Activate { .. } => window.open(),
+        TrayEvent::Menu(id) if id == "settings" => window.open(),
+        TrayEvent::Menu(id) if id == "quit" => window.quit(),
+        TrayEvent::Menu(id) => {
+            if let Some(mode) = id.strip_prefix("mode:").and_then(Mode::from_id) {
+                window.update(move |s, tx| s.set_mode(mode, tx));
+            }
+        }
+        _ => {}
+    });
+    match tray {
+        Ok(tray) => TRAY.set(tray).is_ok(),
+        Err(error) => {
+            eprintln!("rewording: no tray icon: {error}");
+            false
+        }
+    }
+}

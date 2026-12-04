@@ -1,0 +1,108 @@
+# Rewording (native)
+
+Highlight text anywhere on Windows and press **Ctrl+Shift+Space**:
+
+- **In a text box** it's rewritten in place. A small pill then floats above the
+  text with other versions (Proofread, Shorter, Friendlier, Professional,
+  Longer, Simpler, Original). Click one to swap it in. Every version is made
+  from your original text.
+- **Anywhere else** (web pages, PDFs, read-only views) a bubble explains it.
+  The model picks what fits: a summary, an answer to a question, a definition
+  of a term, an explanation of code or an error, or a translation. The reply
+  streams in as it's written.
+
+Esc, a click elsewhere, typing or switching windows closes the popups. Esc
+while it's working drops the result.
+
+It's built with [Rune](https://github.com/anomalyco/rune), a native GPU Rust UI
+with no web view. It uses `rune-kit` and the OpenCode theme, styled after
+[Hex](https://github.com/anomalyco/hex). It lives in the tray, and a click on
+the icon opens Settings.
+
+## Runs on your PC
+
+Like Hex, the model runs on your own machine. On first launch Rewording
+downloads **Gemma 4 E2B** (Apache 2.0, 3.1 GB, Q4_K_M GGUF) to
+`%LOCALAPPDATA%\Rewording\models`, checks its SHA-256, and from then on works
+offline with no key. Settings shows the download progress. An interrupted
+download resumes where it stopped, and a connection that slows to a crawl is
+dropped and resumed on a fresh one.
+
+It runs in-process with [llama.cpp](https://github.com/ggml-org/llama.cpp)
+(through `llama-cpp-2`) on the graphics card via Vulkan, so any recent GPU works.
+On an RTX 4080 SUPER:
+
+- a short rewrite takes 0.1 to 0.3 s;
+- an explanation starts in about 80 ms and finishes in about 0.3 s;
+- loading takes about 2 to 3 s at launch, including a short warm-up run.
+  The very first launch on a machine also compiles the GPU shaders, which
+  took up to 20 s here; the driver caches them after that. The warm-up is
+  meant to move that cost off the first shortcut press, but that hasn't been
+  checked against an empty shader cache.
+
+Gemma 4 E2B was picked in a December 2026 bake-off as the smallest model that
+always followed the format (no preamble, a `[[Kind]]` tag on every
+explanation) and kept URLs and @mentions intact.
+
+OpenRouter is still there under Settings > Runs on, for bigger online models.
+
+## Smarter and faster than the Tauri version
+
+- **Reasoning off.** OpenRouter requests ask for no hidden reasoning, which is
+  the biggest speed-up for online models: about 0.5 to 1 s per rewrite instead
+  of 5 to 15 s. A model that can't skip reasoning gets the request again
+  without the hint. The local model never reasons.
+- **Warm connection.** With OpenRouter, one shared HTTPS connection is opened
+  while your selection is copied. The copy polls the clipboard instead of
+  waiting a fixed time (about 40 ms).
+- **Knows where you're writing.** Chat apps keep messages short and casual,
+  email keeps greetings and sign-offs, and code tools keep identifiers and
+  backticks. URLs, @mentions, numbers and names are never touched. Markdown is
+  used only where the app renders it.
+- **Never pastes into the wrong window.** If you've moved to another window
+  when the reply arrives, the result goes on your clipboard instead.
+
+## Run
+
+```powershell
+cargo run --release
+```
+
+Or download `rewording-windows-x64.zip` from the
+[latest release](../../releases/latest), unzip it and run `rewording.exe`. It
+needs a Vulkan-capable graphics card and downloads the 3.1 GB model on first
+launch. The exe isn't code-signed, so Windows SmartScreen may warn.
+
+Building needs CMake, the Vulkan SDK (`VULKAN_SDK` set) and libclang for
+bindgen, for example
+`$env:LIBCLANG_PATH = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin"`.
+The first build compiles llama.cpp and its Vulkan shaders, which takes a few
+minutes. On this machine a fresh build sometimes fails at
+`vulkan-shaders-gen-install.rule` (MSB8066); running `cargo build` again gets
+past it. The cause isn't known yet.
+
+Settings are saved in `%APPDATA%\Rewording\settings.json`. The first launch
+reads the Tauri app's settings, and both share the API key in Windows
+Credential Manager. Turning on Launch at login adds a `Rewording` entry under
+`HKCU\...\Run`.
+
+Developer tools:
+
+```powershell
+cargo test
+# Render a view headless (scenes: pill working|ready|swapping|error,
+# bubble reading|summary|answer|error,
+# settings default|downloading|missing|failed|openrouter)
+target\release\rewording.exe --preview pill -- --snap pill.png --scene ready --theme light
+# Time the on-device model on fixture rewrites and explanations
+target\release\rewording.exe --local-bench
+# Time an OpenRouter rewrite and explanation with the saved key and model (or a named model)
+target\release\rewording.exe --bench nvidia/nemotron-3.5-lightning:free
+# Keep the model somewhere else (e.g. off a full system drive)
+$env:REWORDING_MODEL_DIR = "F:\models"
+# Run beside an installed copy with a different shortcut or model
+$env:REWORDING_HOTKEY = "ctrl+shift+f9"; $env:REWORDING_ENGINE = "openrouter"; $env:REWORDING_MODEL = "openrouter/free"
+```
+
+Rune is pinned to the same revision Hex uses. Its six `[patch.crates-io]`
+entries must move with it (see Rune's README, "Depending on Rune").

@@ -1,0 +1,76 @@
+//! Fixture scenes for each view, rendered headless with Rune's `--snap`, so
+//! the UI can be checked in light and dark without the tray, hotkey or network.
+
+use std::sync::{Arc, Mutex};
+
+use rune::{App, AppSpec};
+
+use crate::ai::Insight;
+use crate::engine::Choice;
+use crate::local::{self, Status as ModelStatus};
+use crate::models::{Engine, Mode, Settings};
+use crate::ui::bubble::{self, Bubble, Status};
+use crate::ui::pill::{self, Phase, Pill};
+use crate::ui::settings::{self, SettingsUi};
+
+const PILL_SCENES: &[(&str, fn(&mut Pill))] = &[
+    ("working", |p| p.phase = Phase::Working("Rewriting".into())),
+    ("ready", |p| p.phase = Phase::Ready { current: Choice::Mode(Mode::Rewrite), pending: None }),
+    ("swapping", |p| p.phase = Phase::Ready { current: Choice::Mode(Mode::Rewrite), pending: Some(Choice::Mode(Mode::Concise)) }),
+    ("error", |p| p.phase = Phase::Message { text: "OpenRouter rejected the API key. Check it in Settings.".into(), error: true }),
+];
+
+const SUMMARY: &str = "The council approved the new bike lanes on Main Street, starting construction in March.\n- Budget is $2.4M, funded by the state transport grant\n- Parking drops from 120 to 86 spaces\n- Work finishes by September";
+
+const BUBBLE_SCENES: &[(&str, fn(&mut Bubble))] = &[
+    ("reading", |b| b.status = Status::Reading { chars: 4821 }),
+    ("summary", |b| {
+        b.status = Status::Done;
+        b.insight = Some(Insight::Summary);
+        b.text = SUMMARY.into();
+    }),
+    ("answer", |b| {
+        b.status = Status::Done;
+        b.insight = Some(Insight::Answer);
+        b.text = "B. Canberra\nWhy: It was purpose-built as the capital in 1913 as a compromise between Sydney and Melbourne.".into();
+    }),
+    ("error", |b| b.status = Status::Failed("Couldn't reach OpenRouter: connection timed out.".into())),
+];
+
+const SETTINGS_SCENES: &[(&str, fn(&mut SettingsUi))] = &[
+    ("default", |_| local::set_status(ModelStatus::Ready)),
+    ("downloading", |_| local::set_status(ModelStatus::Downloading { done: 1_320_000_000, total: local::MODEL.size })),
+    ("missing", |_| local::set_status(ModelStatus::Missing)),
+    ("failed", |_| local::set_status(ModelStatus::Failed("Not enough free space for the model: it needs 3.1 GB and C:\\Users\\you\\AppData\\Local\\Rewording\\models has 1.2 GB.".into()))),
+    ("openrouter", |s| s.engine = Engine::OpenRouter),
+];
+
+fn kit_spec<S>(title: &'static str, size: (f32, f32), init: fn() -> S, view: fn(&S, &mut rune::Cx<S>) -> rune::El) -> AppSpec<S> {
+    AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
+        min_size: Some((0.0, 0.0)),
+        ..AppSpec::new(title, size, init, view)
+    }
+}
+
+pub fn run(which: &str, args: Vec<String>) {
+    match which {
+        "pill" => App::new(AppSpec { scenes: PILL_SCENES, ..kit_spec("Pill", pill::SIZE, || Pill::new(None), pill::view) }).args(args).run(),
+        "bubble" => App::new(AppSpec {
+            scenes: BUBBLE_SCENES,
+            ..kit_spec("Bubble", bubble::SIZE, || Bubble::new(None), bubble::view)
+        })
+        .args(args)
+        .run(),
+        _ => App::new(AppSpec {
+            scenes: SETTINGS_SCENES,
+            ..kit_spec("Rewording", (settings::SIZE.0, 820.0), || {
+                let saved = Settings { api_key: "sk-or-v1-example".into(), model: "openrouter/free".into(), ..Settings::default() };
+                SettingsUi::new(Arc::new(Mutex::new(saved)), None, None)
+            }, settings::view)
+        })
+        .args(args)
+        .run(),
+    }
+}
