@@ -1,12 +1,14 @@
-# Builds and checks the release zip the in-app updater downloads, or with
-# -Publish tags HEAD so the Release workflow builds and publishes it.
+# Builds and checks the release: the zip the in-app updater downloads and the
+# installer for first installs. With -Publish it tags HEAD instead, so the
+# Release workflow builds and publishes them.
 #
-#   .\scripts\release.ps1            # build, test and check dist\rewording-windows-x64.zip
+#   .\scripts\release.ps1            # build, test and check both into dist\
 #   .\scripts\release.ps1 -Publish   # tag HEAD with Cargo.toml's version and push it
 #   .\scripts\release.ps1 -Publish -NotesFile notes.md   # with written release notes
 #
+# The installer needs Inno Setup 6 (winget install JRSoftware.InnoSetup).
 # The Release workflow (.github/workflows/release.yml) runs this script
-# without -Publish on GitHub, then uploads the zip. The updater takes the
+# without -Publish on GitHub, then uploads both files. The updater takes the
 # latest non-draft, non-prerelease release, reads the zip's SHA-256 from
 # GitHub's asset digest, and installs its rewording.exe, so the zip's name and
 # layout must stay as they are.
@@ -55,20 +57,32 @@ cargo test --release
 if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
 $exe = Join-Path $PWD 'target\dist\release\rewording.exe'
 
-# Nothing that names this PC or its user goes out in the exe.
-$text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe))
+# Nothing that names this PC or its user goes out in what's released.
 # (No git email set, as on GitHub's runners, exits 1; that mustn't become this script's result.)
 $email = git config user.email
-foreach ($needle in @($env:USERNAME, $HOME, $env:COMPUTERNAME, $email) | Where-Object { $_ }) {
-    if ($text.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        throw "The exe contains '$needle'. Find where it comes from before releasing."
+function Assert-NothingPersonal([string]$file) {
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($file))
+    foreach ($needle in @($env:USERNAME, $HOME, $env:COMPUTERNAME, $email) | Where-Object { $_ }) {
+        if ($text.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw "$(Split-Path -Leaf $file) contains '$needle'. Find where it comes from before releasing."
+        }
     }
 }
+Assert-NothingPersonal $exe
 
 New-Item -ItemType Directory -Force dist | Out-Null
 $zip = 'dist\rewording-windows-x64.zip'
 Remove-Item $zip -ErrorAction SilentlyContinue
-Compress-Archive -Path README.md, LICENSE, $exe -DestinationPath $zip
+Compress-Archive -Path README.md, LICENSE, $exe -DestinationPath $zip -Force
 $hash = (Get-FileHash $zip).Hash.ToLower()
 "Built $zip for $tag ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB, sha256 $hash)"
+
+$iscc = @($env:ISCC, "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $iscc) { throw 'Inno Setup 6 is needed for the installer: winget install JRSoftware.InnoSetup' }
+& $iscc /Q "/DAppVersion=$version" "/DExecutable=$exe" "/DOutputDir=$(Join-Path $PWD 'dist')" installer\rewording.iss
+if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
+$setup = Join-Path $PWD 'dist\rewording-setup-x64.exe'
+Assert-NothingPersonal $setup
+"Built dist\rewording-setup-x64.exe ($([math]::Round((Get-Item $setup).Length / 1MB, 1)) MB)"
 exit 0

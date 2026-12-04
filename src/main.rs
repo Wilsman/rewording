@@ -65,11 +65,10 @@ fn main() {
         local_bench();
         return;
     }
-    // Restart to update started this copy; the one it replaces is still quitting.
-    if args.get(1).map(String::as_str) == Some(updater::AFTER_UPDATE) {
-        if let Some(pid) = args.get(2).and_then(|pid| pid.parse().ok()) {
-            updater::wait_for(pid);
-        }
+    // A downloaded update installing itself over the copy that just quit.
+    if args.get(1).map(String::as_str) == Some(updater::INSTALL_UPDATE) {
+        updater::finish_install(&args);
+        return;
     }
     if !rune::single_instance("dev.rewording.native") {
         return;

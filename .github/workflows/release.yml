@@ -2,7 +2,7 @@
 # (scripts/release.ps1 -Publish pushes one), then publishes it. Running
 # copies of Rewording find it within the hour.
 #
-# The zip goes up while the release is still a draft, and the release is
+# The zip and installer go up while the release is still a draft, and the release is
 # published after, so the updater never sees a release without its zip.
 name: Release
 
@@ -59,6 +59,14 @@ jobs:
           key: dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: dist-${{ runner.os }}-
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Installing Inno Setup failed' }
+          }
+
       - name: Build, test and check
         shell: pwsh
         run: ./scripts/release.ps1
@@ -66,22 +74,24 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: rewording-windows-x64
-          path: dist/rewording-windows-x64.zip
+          path: |
+            dist/rewording-windows-x64.zip
+            dist/rewording-setup-x64.exe
           if-no-files-found: error
 
       - name: Publish the release
         if: startsWith(env.TAG, 'v')
         shell: pwsh
         run: |
-          $zip = 'dist/rewording-windows-x64.zip'
+          $files = 'dist/rewording-windows-x64.zip', 'dist/rewording-setup-x64.exe'
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
             # A draft with written notes (release.ps1 -NotesFile), or a rerun.
-            gh release upload $env:TAG $zip --clobber
+            gh release upload $env:TAG @files --clobber
           } else {
             gh release create $env:TAG --draft --title "Rewording $env:TAG" --generate-notes --verify-tag
             if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
-            gh release upload $env:TAG $zip
+            gh release upload $env:TAG @files
           }
           if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
           gh release edit $env:TAG --draft=false
