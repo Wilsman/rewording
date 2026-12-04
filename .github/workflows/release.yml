@@ -9,7 +9,6 @@ name: Release
 on:
   push:
     tags: ['v*.*.*']
-    branches: [ci/release-workflow] # TEMPORARY: build-only test run
   workflow_dispatch:
     inputs:
       tag:
