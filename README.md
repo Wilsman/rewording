@@ -39,6 +39,11 @@ On an RTX 4080 SUPER:
   took up to 20 s here; the driver caches them after that. The warm-up is
   meant to move that cost off the first shortcut press, but that hasn't been
   checked against an empty shader cache.
+- Settings › Free memory when unused (off by default, like Hex's Free memory
+  when idle) frees the model after 5 min, 15 min or 1 hour without a request.
+  That gave back about 1.2 GB of graphics memory here; reloading took about
+  1.5 s and needed no shader warm-up. The test
+  `cargo test --release -- --ignored frees` checks it with the real model.
 
 Gemma 4 E2B was picked in a December 2026 bake-off as the smallest model that
 always followed the format (no preamble, a `[[Kind]]` tag on every
@@ -65,13 +70,9 @@ OpenRouter is still there under Settings > Runs on, for bigger online models.
 ## Run
 
 ```powershell
+cd native
 cargo run --release
 ```
-
-Or download `rewording-windows-x64.zip` from the
-[latest release](../../releases/latest), unzip it and run `rewording.exe`. It
-needs a Vulkan-capable graphics card and downloads the 3.1 GB model on first
-launch. The exe isn't code-signed, so Windows SmartScreen may warn.
 
 Building needs CMake, the Vulkan SDK (`VULKAN_SDK` set) and libclang for
 bindgen, for example
@@ -92,7 +93,7 @@ Developer tools:
 cargo test
 # Render a view headless (scenes: pill working|ready|swapping|error,
 # bubble reading|summary|answer|error,
-# settings default|downloading|missing|failed|openrouter)
+# settings default|downloading|missing|unloaded|failed|openrouter)
 target\release\rewording.exe --preview pill -- --snap pill.png --scene ready --theme light
 # Time the on-device model on fixture rewrites and explanations
 target\release\rewording.exe --local-bench

@@ -41,6 +41,10 @@ const SETTINGS_SCENES: &[(&str, fn(&mut SettingsUi))] = &[
     ("default", |_| local::set_status(ModelStatus::Ready)),
     ("downloading", |_| local::set_status(ModelStatus::Downloading { done: 1_320_000_000, total: local::MODEL.size })),
     ("missing", |_| local::set_status(ModelStatus::Missing)),
+    ("unloaded", |s| {
+        local::set_status(ModelStatus::Unloaded);
+        s.unload_idle_minutes = 15;
+    }),
     ("failed", |_| local::set_status(ModelStatus::Failed("Not enough free space for the model: it needs 3.1 GB and C:\\Users\\you\\AppData\\Local\\Rewording\\models has 1.2 GB.".into()))),
     ("openrouter", |s| s.engine = Engine::OpenRouter),
 ];

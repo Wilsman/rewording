@@ -128,6 +128,8 @@ pub struct Settings {
     pub restore_clipboard: bool,
     pub summarize_outside_inputs: bool,
     pub show_switcher: bool,
+    /// Minutes the on-device model may sit unused before it's freed; 0 keeps it loaded.
+    pub unload_idle_minutes: u32,
 }
 
 /// Installs from before quality-focused defaults move off this model on load.
@@ -135,6 +137,13 @@ pub const LEGACY_DEFAULT_MODEL: &str = "liquid/lfm-2.5-2.6b:free";
 pub const DEFAULT_HOTKEY: &str = "ctrl+shift+space";
 /// The quickest free model in a December 2026 bench (about 1.3 s for a short rewrite).
 pub const FAST_MODEL: &str = "nvidia/nemotron-3.5-lightning:free";
+
+impl Settings {
+    /// How long the on-device model may sit unused before it's freed.
+    pub fn unload_after(&self) -> Option<std::time::Duration> {
+        (self.unload_idle_minutes > 0).then(|| std::time::Duration::from_secs(u64::from(self.unload_idle_minutes) * 60))
+    }
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -149,6 +158,7 @@ impl Default for Settings {
             restore_clipboard: true,
             summarize_outside_inputs: true,
             show_switcher: true,
+            unload_idle_minutes: 0,
         }
     }
 }

@@ -29,6 +29,7 @@ struct Stored {
     summarize_outside_inputs: Option<bool>,
     #[serde(alias = "showQuickSwitcher")]
     show_switcher: Option<bool>,
+    unload_idle_minutes: Option<u32>,
 }
 
 fn app_data() -> Option<PathBuf> {
@@ -127,6 +128,8 @@ pub fn load() -> Settings {
         restore_clipboard: stored.restore_clipboard.unwrap_or(defaults.restore_clipboard),
         summarize_outside_inputs: stored.summarize_outside_inputs.unwrap_or(defaults.summarize_outside_inputs),
         show_switcher: stored.show_switcher.unwrap_or(defaults.show_switcher),
+        // At most a day, like Hex.
+        unload_idle_minutes: stored.unload_idle_minutes.unwrap_or(defaults.unload_idle_minutes).min(24 * 60),
     }
 }
 
@@ -149,6 +152,7 @@ pub fn save(settings: &Settings, key_changed: bool) -> Result<(), String> {
         restore_clipboard: Some(settings.restore_clipboard),
         summarize_outside_inputs: Some(settings.summarize_outside_inputs),
         show_switcher: Some(settings.show_switcher),
+        unload_idle_minutes: Some(settings.unload_idle_minutes),
     };
     let json = serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?;
     std::fs::write(&path, json).map_err(|error| format!("Couldn't save settings: {error}"))?;

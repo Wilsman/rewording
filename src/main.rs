@@ -98,6 +98,7 @@ fn main() {
     local::on_change(move || redraw.lock().unwrap_or_else(|p| p.into_inner()).update(|_, _| {}));
     let has_tray = tray::install(&shared_settings, window.clone());
     let saved = shared_settings.lock().unwrap().clone();
+    local::set_unload_after(saved.unload_after());
     let needs_setup = match saved.engine {
         Engine::Local => {
             // Like Hex: the model downloads on first launch, then loads from disk.

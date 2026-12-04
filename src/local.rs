@@ -8,8 +8,8 @@
 use std::io::{Read, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,8 @@ pub enum Status {
     Verifying,
     Loading,
     Ready,
+    /// Freed after sitting unused; the next request loads it again.
+    Unloaded,
     Failed(String),
 }
 
@@ -59,7 +61,7 @@ impl Status {
     /// Why a request can't run yet, in words for the pill or bubble.
     pub fn blocker(&self) -> Option<String> {
         match self {
-            Self::Ready | Self::Loading => None,
+            Self::Ready | Self::Loading | Self::Unloaded => None,
             Self::Missing => Some("The on-device model isn't downloaded yet. Open Settings to download it.".into()),
             Self::Downloading { done, total } => {
                 Some(format!("The on-device model is still downloading ({}%). Try again when it's done.", percent(*done, *total)))
@@ -76,8 +78,29 @@ pub fn percent(done: u64, total: u64) -> u64 {
 
 static STATUS: Mutex<Status> = Mutex::new(Status::Missing);
 static STARTED: AtomicBool = AtomicBool::new(false);
-static WORKER: Mutex<Option<Sender<Task>>> = Mutex::new(None);
+static WORKER: Mutex<Option<Sender<Message>>> = Mutex::new(None);
 static NOTIFY: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+/// Seconds the model may sit unused before it's freed; 0 keeps it loaded.
+static UNLOAD_AFTER_SECS: AtomicU64 = AtomicU64::new(0);
+
+/// How long the loaded model may sit unused before it's freed (the way Hex's
+/// "Free memory when idle" works). None keeps it loaded for good.
+pub fn set_unload_after(after: Option<Duration>) {
+    let secs = after.map_or(0, |after| after.as_secs().max(1));
+    if UNLOAD_AFTER_SECS.swap(secs, Ordering::AcqRel) != secs {
+        // Wake the model thread so the new time applies to the wait it's in.
+        if let Some(worker) = WORKER.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+            let _ = worker.send(Message::Recheck);
+        }
+    }
+}
+
+fn unload_after() -> Option<Duration> {
+    match UNLOAD_AFTER_SECS.load(Ordering::Acquire) {
+        0 => None,
+        secs => Some(Duration::from_secs(secs)),
+    }
+}
 
 pub fn status() -> Status {
     STATUS.lock().unwrap_or_else(|p| p.into_inner()).clone()
@@ -122,7 +145,7 @@ pub fn start(download: bool) {
         set_status(Status::Missing);
         return;
     }
-    let (tasks, queue) = mpsc::channel::<Task>();
+    let (tasks, queue) = mpsc::channel::<Message>();
     *WORKER.lock().unwrap_or_else(|p| p.into_inner()) = Some(tasks);
     std::thread::Builder::new()
         .name("local-model".into())
@@ -135,28 +158,66 @@ pub fn start(download: bool) {
                 eprintln!("local: loaded and warmed in {} ms", started.elapsed().as_millis());
                 Ok(local)
             });
-            let local = match loaded {
+            let mut local = match loaded {
                 Ok(local) => local,
-                Err(error) => {
-                    *WORKER.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                    STARTED.store(false, Ordering::Release);
-                    set_status(Status::Failed(error));
-                    return;
-                }
+                Err(error) => return stop_worker(error),
             };
             set_status(Status::Ready);
-            for task in queue {
+            let mut last_used = Instant::now();
+            loop {
+                // While loaded and allowed to unload, wait only until it's been idle long enough.
+                let message = match unload_after().filter(|_| local.is_loaded()) {
+                    Some(after) => match queue.recv_timeout(after.saturating_sub(last_used.elapsed())) {
+                        Ok(message) => message,
+                        Err(RecvTimeoutError::Timeout) => {
+                            local.unload();
+                            eprintln!("local: freed the model after {} s unused", last_used.elapsed().as_secs());
+                            set_status(Status::Unloaded);
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    },
+                    None => match queue.recv() {
+                        Ok(message) => message,
+                        Err(_) => return,
+                    },
+                };
+                let Message::Run(task) = message else { continue };
                 // A request whose caller already gave up is skipped.
                 if task.stop.load(Ordering::Acquire) {
                     continue;
+                }
+                if !local.is_loaded() {
+                    set_status(Status::Loading);
+                    let started = Instant::now();
+                    if let Err(error) = local.reload() {
+                        let _ = task.events.send(Event::Done(Err(error.clone())));
+                        return stop_worker(error);
+                    }
+                    eprintln!("local: reloaded in {} ms", started.elapsed().as_millis());
+                    set_status(Status::Ready);
                 }
                 let result = local.generate(&task.prompt, task.max_tokens, task.whole, &mut |so_far| {
                     !task.stop.load(Ordering::Acquire) && task.events.send(Event::Text(so_far.to_owned())).is_ok()
                 });
                 let _ = task.events.send(Event::Done(result));
+                last_used = Instant::now();
             }
         })
         .expect("spawn the model thread");
+}
+
+/// Ends the model thread after a failure, so "Try again" can start a new one.
+fn stop_worker(error: String) {
+    *WORKER.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    STARTED.store(false, Ordering::Release);
+    set_status(Status::Failed(error));
+}
+
+enum Message {
+    Run(Task),
+    /// The idle time changed; look at it again.
+    Recheck,
 }
 
 struct Task {
@@ -190,7 +251,7 @@ pub fn run(system: &str, user: &str, max_tokens: usize, whole: bool, mut on_piec
     let (events, replies) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let task = Task { prompt: prompt(system, user), max_tokens, whole, events, stop: stop.clone() };
-    let sent = WORKER.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|worker| worker.send(task).is_ok());
+    let sent = WORKER.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|worker| worker.send(Message::Run(task)).is_ok());
     if sent != Some(true) {
         return Err(status().blocker().unwrap_or_else(|| STOPPED.into()));
     }
@@ -389,9 +450,12 @@ fn check_space(_: &Path, _: u64) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // Inference
 
+/// The backend lives as long as the thread; the model (the 3.1 GB of weights
+/// in graphics memory) can be freed while idle and loaded again.
 pub struct Local {
     backend: LlamaBackend,
-    model: LlamaModel,
+    model: Option<LlamaModel>,
+    path: PathBuf,
 }
 
 impl Local {
@@ -401,9 +465,27 @@ impl Local {
             // The release build has no console, and llama.cpp is chatty.
             backend.void_logs();
         }
-        let params = LlamaModelParams::default().with_n_gpu_layers(999);
-        let model = LlamaModel::load_from_file(&backend, path, &params).map_err(|error| format!("Couldn't load the model: {error}"))?;
-        Ok(Self { backend, model })
+        let mut local = Self { backend, model: None, path: path.to_owned() };
+        local.reload()?;
+        Ok(local)
+    }
+
+    fn reload(&mut self) -> Result<(), String> {
+        if self.model.is_none() {
+            let params = LlamaModelParams::default().with_n_gpu_layers(999);
+            let model =
+                LlamaModel::load_from_file(&self.backend, &self.path, &params).map_err(|error| format!("Couldn't load the model: {error}"))?;
+            self.model = Some(model);
+        }
+        Ok(())
+    }
+
+    fn unload(&mut self) {
+        self.model = None;
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.model.is_some()
     }
 
     /// Vulkan compiles its shaders the first time each shape runs (up to 20 s
@@ -419,7 +501,8 @@ impl Local {
     /// Generates a reply to a formatted prompt. `on_piece` gets the reply so far
     /// and returns false to stop.
     pub fn generate(&self, prompt: &str, max_tokens: usize, whole: bool, on_piece: &mut dyn FnMut(&str) -> bool) -> Result<Reply, String> {
-        let vocab = self.model.vocab();
+        let model = self.model.as_ref().ok_or("The on-device model isn't loaded.")?;
+        let vocab = model.vocab();
         let mut tokens = vocab.tokenize(prompt.as_bytes(), true, true);
         let cut = tokens.len() > MAX_INPUT_TOKENS;
         if cut && whole {
@@ -434,7 +517,7 @@ impl Local {
         let n_ctx = (tokens.len() + max_tokens + 16).next_power_of_two().max(1024) as u32;
         let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(n_ctx)).with_n_batch(n_ctx);
         let started = Instant::now();
-        let mut ctx = self.model.new_context(&self.backend, params).map_err(|error| format!("The on-device model ran out of memory: {error}"))?;
+        let mut ctx = model.new_context(&self.backend, params).map_err(|error| format!("The on-device model ran out of memory: {error}"))?;
 
         let mut batch = LlamaBatch::new(n_ctx as usize, 1);
         let last = tokens.len() as i32 - 1;
@@ -495,8 +578,33 @@ mod tests {
     fn statuses_explain_what_blocks_a_request() {
         assert_eq!(Status::Ready.blocker(), None);
         assert_eq!(Status::Loading.blocker(), None);
+        assert_eq!(Status::Unloaded.blocker(), None);
         assert!(Status::Downloading { done: 1, total: 4 }.blocker().unwrap().contains("25%"));
         assert_eq!(percent(5, 0), 0);
+    }
+
+    /// Needs the downloaded model and a GPU: `cargo test --release -- --ignored frees`.
+    #[test]
+    #[ignore]
+    fn frees_the_model_when_idle_and_loads_it_again() {
+        let wait_for = |wanted: fn(&Status) -> bool| {
+            let started = Instant::now();
+            while !wanted(&status()) {
+                assert!(started.elapsed() < Duration::from_secs(120), "stuck at {:?}", status());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        set_unload_after(Some(Duration::from_secs(2)));
+        start(false);
+        wait_for(|s| *s == Status::Ready);
+        let reply = run("Reply with one word.", "Hi", 4, false, |_| true).unwrap();
+        assert!(!reply.text.is_empty());
+        wait_for(|s| *s == Status::Unloaded);
+        let started = Instant::now();
+        let reply = run("Reply with one word.", "Hi", 4, false, |_| true).unwrap();
+        eprintln!("reload and reply took {} ms", started.elapsed().as_millis());
+        assert!(!reply.text.is_empty());
+        assert_eq!(status(), Status::Ready);
     }
 
     #[test]

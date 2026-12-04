@@ -36,6 +36,8 @@ pub struct SettingsUi {
     restore_clipboard: bool,
     summarize_outside_inputs: bool,
     show_switcher: bool,
+    pub unload_idle_minutes: u32,
+    unload_open: bool,
     save_due: Option<f64>,
     status: Option<(String, bool)>,
 }
@@ -58,6 +60,8 @@ impl SettingsUi {
             restore_clipboard: s.restore_clipboard,
             summarize_outside_inputs: s.summarize_outside_inputs,
             show_switcher: s.show_switcher,
+            unload_idle_minutes: s.unload_idle_minutes,
+            unload_open: false,
             save_due: None,
             status: None,
             saved,
@@ -78,6 +82,7 @@ impl SettingsUi {
             restore_clipboard: self.restore_clipboard,
             summarize_outside_inputs: self.summarize_outside_inputs,
             show_switcher: self.show_switcher,
+            unload_idle_minutes: self.unload_idle_minutes,
         }
     }
 
@@ -94,6 +99,7 @@ impl SettingsUi {
             *saved = next.clone();
             changed
         };
+        local::set_unload_after(next.unload_after());
         let me = self.me.clone();
         std::thread::spawn(move || {
             let result = crate::store::save(&next, key_changed);
@@ -234,7 +240,7 @@ fn toggle(k: &Kit, key: &str, on: bool, label: &str, f: impl Fn(&mut SettingsUi)
 fn status_line(s: &SettingsUi, k: &Kit) -> El {
     let blocker = match s.engine {
         Engine::Local => match local::status() {
-            Status::Ready | Status::Loading => None,
+            Status::Ready | Status::Loading | Status::Unloaded => None,
             Status::Downloading { .. } | Status::Verifying => Some("Getting the on-device model ready".to_owned()),
             Status::Missing | Status::Failed(_) => Some("Download the on-device model to start".to_owned()),
         },
@@ -255,6 +261,13 @@ fn status_line(s: &SettingsUi, k: &Kit) -> El {
 
 const ENGINE_LABELS: [&str; 2] = ["On this PC", "OpenRouter"];
 
+/// Choices for freeing the on-device model while unused, in minutes (0 = never).
+const UNLOAD_CHOICES: [(&str, u32); 4] = [("Never", 0), ("After 5 minutes", 5), ("After 15 minutes", 15), ("After 1 hour", 60)];
+
+fn unload_label(minutes: u32) -> Option<&'static str> {
+    UNLOAD_CHOICES.iter().find(|(_, m)| *m == minutes).map(|(label, _)| *label)
+}
+
 fn engine_label(engine: Engine) -> &'static str {
     match engine {
         Engine::Local => ENGINE_LABELS[0],
@@ -263,12 +276,13 @@ fn engine_label(engine: Engine) -> &'static str {
 }
 
 /// The on-device model: what it is, and its download or load progress.
-fn local_card(k: &Kit, engine_select: El) -> El {
+fn local_card(k: &Kit, engine_select: El, unload_select: El) -> El {
     let gb = |bytes: u64| bytes as f64 / 1e9;
     let status = local::status();
     let (detail, danger) = match &status {
         Status::Ready => ("Ready. Runs on your graphics card; nothing you highlight leaves this PC.".to_owned(), false),
         Status::Loading => ("Loading onto your graphics card…".to_owned(), false),
+        Status::Unloaded => ("Freed from memory while unused. Your next request loads it again first.".to_owned(), false),
         Status::Verifying => ("Checking the download…".to_owned(), false),
         Status::Downloading { done, total } => {
             (format!("Downloading… {}% ({:.1} of {:.1} GB)", local::percent(*done, *total), gb(*done), gb(*total)), false)
@@ -301,7 +315,16 @@ fn local_card(k: &Kit, engine_select: El) -> El {
             .build(k)
     });
     let model_row = row().w_full().min_h(60.0).px(16.0).py(8.0).gap(16.0).center_y().child(words).children(action);
-    card(k, vec![setting(k, "Runs on", Some("Your PC needs no key. OpenRouter runs bigger models online."), engine_select), model_row])
+    card(k, vec![
+        setting(k, "Runs on", Some("Your PC needs no key. OpenRouter runs bigger models online."), engine_select),
+        model_row,
+        setting(
+            k,
+            "Free memory when unused",
+            Some("Unloads the model from your graphics card. The next request then takes a second or two longer."),
+            unload_select,
+        ),
+    ])
 }
 
 pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
@@ -409,8 +432,24 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
             s.set_engine(engine, tx);
         })
         .build(k, &mut layer);
+    let unload_labels: Vec<&str> = UNLOAD_CHOICES.iter().map(|(label, _)| *label).collect();
+    let unload_select = Select::new("unload", &unload_labels)
+        .current(unload_label(s.unload_idle_minutes))
+        .open(s.unload_open)
+        .width(160.0)
+        .label("Free memory when unused")
+        .on_toggle(|s: &mut SettingsUi| s.unload_open = !s.unload_open)
+        .on_close(|s: &mut SettingsUi| s.unload_open = false)
+        .on_choose(|s: &mut SettingsUi, label: &str, tx: &mut Tx| {
+            if let Some((_, minutes)) = UNLOAD_CHOICES.iter().find(|(l, _)| *l == label) {
+                s.unload_idle_minutes = *minutes;
+                s.unload_open = false;
+                s.save_soon(tx);
+            }
+        })
+        .build(k, &mut layer);
     let model = match s.engine {
-        Engine::Local => local_card(k, engine_select),
+        Engine::Local => local_card(k, engine_select, unload_select),
         Engine::OpenRouter => card(k, vec![
             setting(k, "Runs on", Some("OpenRouter sends what you highlight to an online model."), engine_select),
             setting(k, "API key", Some("Stored in Windows Credential Manager."), key_input),
