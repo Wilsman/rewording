@@ -27,7 +27,7 @@ mod updater;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
-use rune::{Align, App, AppSpec, OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge, WindowOptions};
+use rune::{Align, App, AppSpec, OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge};
 
 use crate::engine::Shared;
 use crate::models::Engine;
@@ -81,13 +81,11 @@ fn main() {
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
         poll: Some(settings::poll),
-        min_size: Some((settings::SIZE.0, 200.0)),
+        min_size: Some((640.0, 460.0)),
         ..AppSpec::new("Rewording", settings::SIZE, || unreachable!("built by App::init"), settings::view)
     };
     let mut app = App::new(spec)
         .windowless()
-        .fit_content_height()
-        .window_options(WindowOptions { resizable: false, ..Default::default() })
         // Like Hex: quitting with an update waiting installs it for the next launch.
         .on_quit(|_, _| updater::install_on_quit());
     let window = app.handle();
@@ -95,7 +93,7 @@ fn main() {
     let pill = app.overlay(popup("Rewording", pill::SIZE, pill::view), Pill::new(Some(jobs.clone())));
     let bubble = app.overlay(popup("Rewording explanation", bubble::SIZE, bubble::view), Bubble::new(Some(jobs.clone())));
 
-    engine::start(Shared { settings: shared_settings.clone(), pill, bubble, jobs: jobs.clone() }, job_queue);
+    engine::start(Shared { settings: shared_settings.clone(), pill, bubble, jobs: jobs.clone(), window: window.clone() }, job_queue);
 
     let (init_settings, me, init_jobs) = (shared_settings.clone(), window.clone(), jobs.clone());
     app = app.init(move || SettingsUi::new(init_settings, Some(me), Some(init_jobs)));
@@ -121,7 +119,8 @@ fn main() {
         }
         Engine::OpenRouter => saved.api_key.trim().is_empty(),
     };
-    if !has_tray || needs_setup {
+    // Like Hex, a first run opens on the tour.
+    if !has_tray || needs_setup || !saved.onboarded {
         window.open();
     }
     app.run();

@@ -11,7 +11,9 @@ use crate::local::{self, Status as ModelStatus};
 use crate::models::{Engine, Mode, Settings};
 use crate::ui::bubble::{self, Bubble, Status};
 use crate::ui::pill::{self, Phase, Pill};
+use crate::engine::Practice;
 use crate::ui::settings::{self, SettingsUi};
+use crate::ui::tour::Step;
 
 const PILL_SCENES: &[(&str, fn(&mut Pill))] = &[
     ("working", |p| p.phase = Phase::Working("Rewriting".into())),
@@ -46,7 +48,34 @@ const SETTINGS_SCENES: &[(&str, fn(&mut SettingsUi))] = &[
         s.unload_idle_minutes = 15;
     }),
     ("failed", |_| local::set_status(ModelStatus::Failed("Not enough free space for the model: it needs 3.1 GB and C:\\Users\\you\\AppData\\Local\\Rewording\\models has 1.2 GB.".into()))),
-    ("openrouter", |s| s.engine = Engine::OpenRouter),
+    ("openrouter", |s| {
+        s.engine = Engine::OpenRouter;
+        s.pane = settings::Pane::Model;
+    }),
+    ("model", |s| {
+        local::set_status(ModelStatus::Ready);
+        s.pane = settings::Pane::Model;
+    }),
+    ("playground", |s| {
+        local::set_status(ModelStatus::Ready);
+        s.pane = settings::Pane::Playground;
+        s.practiced(Practice::Reword);
+    }),
+    ("tour-welcome", |s| s.tour = Some(Step::Welcome)),
+    ("tour-setup", |s| {
+        local::set_status(ModelStatus::Downloading { done: 1_320_000_000, total: local::MODEL.size });
+        s.tour = Some(Step::Setup);
+    }),
+    ("tour-try", |s| {
+        local::set_status(ModelStatus::Ready);
+        s.tour = Some(Step::Try);
+        s.practiced(Practice::Reword);
+    }),
+    ("tour-try-waiting", |s| {
+        local::set_status(ModelStatus::Downloading { done: 1_320_000_000, total: local::MODEL.size });
+        s.tour = Some(Step::Try);
+    }),
+    ("tour-done", |s| s.tour = Some(Step::Done)),
     ("update-ready", |_| crate::updater::preview(crate::updater::Status::Ready { version: "0.3.1".into() })),
     ("update-downloading", |_| {
         crate::updater::preview(crate::updater::Status::Downloading { version: "0.3.1".into(), done: 9_400_000, total: 25_500_000 })
@@ -73,8 +102,8 @@ pub fn run(which: &str, args: Vec<String>) {
         .run(),
         _ => App::new(AppSpec {
             scenes: SETTINGS_SCENES,
-            ..kit_spec("Rewording", (settings::SIZE.0, 820.0), || {
-                let saved = Settings { api_key: "sk-or-v1-example".into(), model: "openrouter/free".into(), ..Settings::default() };
+            ..kit_spec("Rewording", settings::SIZE, || {
+                let saved = Settings { api_key: "sk-or-v1-example".into(), model: "openrouter/free".into(), onboarded: true, ..Settings::default() };
                 SettingsUi::new(Arc::new(Mutex::new(saved)), None, None)
             }, settings::view)
         })

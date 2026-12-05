@@ -11,12 +11,14 @@ use rune_kit::{
     TextInput,
 };
 
-use crate::engine::{BUSY, Job};
+use crate::engine::{BUSY, Job, Practice};
 use crate::local::{self, Status};
 use crate::models::{Engine, FAST_MODEL, Mode, Settings};
+use crate::ui::playground::{self, Playground};
+use crate::ui::tour::{self, Step};
 use crate::updater;
 
-pub const SIZE: (f32, f32) = (480.0, 640.0);
+pub const SIZE: (f32, f32) = (780.0, 600.0);
 const SAVE_AFTER: f64 = 0.6;
 
 pub struct SettingsUi {
@@ -33,7 +35,7 @@ pub struct SettingsUi {
     mode_open: bool,
     hotkey: ShortcutRecorderState,
     hotkey_id: Option<ShortcutId>,
-    launch_at_login: bool,
+    pub(crate) launch_at_login: bool,
     restore_clipboard: bool,
     summarize_outside_inputs: bool,
     show_switcher: bool,
@@ -41,6 +43,11 @@ pub struct SettingsUi {
     unload_open: bool,
     save_due: Option<f64>,
     status: Option<(String, bool)>,
+    /// The first-run tour's step while it's showing; None shows Settings.
+    pub tour: Option<Step>,
+    onboarded: bool,
+    pub playground: Playground,
+    pub pane: Pane,
 }
 
 impl SettingsUi {
@@ -65,6 +72,10 @@ impl SettingsUi {
             unload_open: false,
             save_due: None,
             status: None,
+            tour: (!s.onboarded).then_some(Step::Welcome),
+            onboarded: s.onboarded,
+            playground: Playground::default(),
+            pane: Pane::General,
             saved,
             me,
             jobs,
@@ -84,6 +95,7 @@ impl SettingsUi {
             summarize_outside_inputs: self.summarize_outside_inputs,
             show_switcher: self.show_switcher,
             unload_idle_minutes: self.unload_idle_minutes,
+            onboarded: self.onboarded,
         }
     }
 
@@ -113,6 +125,36 @@ impl SettingsUi {
                 });
             }
         });
+    }
+
+    /// Ticks off a playground try that worked.
+    pub fn practiced(&mut self, practice: Practice) {
+        self.playground.mark(practice);
+    }
+
+    /// Ends the tour (finished or skipped) and puts the window away, like Hex.
+    pub fn finish_tour(&mut self, tx: &mut Tx) {
+        self.tour = None;
+        self.onboarded = true;
+        self.commit();
+        tx.close_window();
+    }
+
+    pub fn shortcut_keycaps(&self) -> Option<Vec<String>> {
+        self.hotkey.shortcut().map(|s| s.keycaps())
+    }
+
+    /// Whether the playground is on screen: the tour's try step, or opened in Settings.
+    pub fn playground_shown(&self) -> bool {
+        match self.tour {
+            Some(step) => step == Step::Try,
+            None => self.pane == Pane::Playground,
+        }
+    }
+
+    /// Whether a settings field (key, model, instruction) has the caret.
+    pub fn text_field_focused(&self) -> bool {
+        self.api_key.focused || self.model.focused || self.custom_prompt.focused
     }
 
     pub fn set_mode(&mut self, mode: Mode, tx: &mut Tx) {
@@ -162,13 +204,22 @@ impl SettingsUi {
 
     fn register(&self, shortcut: Shortcut) -> Result<ShortcutId, ShortcutError> {
         let (Some(me), Some(jobs)) = (&self.me, self.jobs.clone()) else { return Err(ShortcutError::NotRunning) };
-        me.register_shortcut(shortcut, move |_, _| {
+        me.register_shortcut(shortcut, move |s: &mut SettingsUi, _| {
             if BUSY.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
             // The foreground window now is the one holding the selection.
             let target = crate::automation::capture_foreground_window_handle();
-            let _ = jobs.send(Job::Hotkey { target });
+            // In Rewording's own window the shortcut works on the playground only.
+            let practice = if crate::automation::is_own_window(target.as_deref()) {
+                match playground::press(s) {
+                    Some(practice) => Some(practice),
+                    None => return,
+                }
+            } else {
+                None
+            };
+            let _ = jobs.send(Job::Hotkey { target, practice });
         })
     }
 
@@ -198,22 +249,46 @@ pub fn poll(s: &mut SettingsUi, now: f64, _: &mut Tx) -> bool {
 
 // -- view ------------------------------------------------------------------
 
-/// Updates: this version, what the updater is doing, and its button.
-fn updates_card(k: &Kit) -> El {
-    use updater::Status as U;
-    let gb = |bytes: u64| bytes as f64 / 1e6;
-    let status = updater::status();
-    let (detail, danger) = match &status {
-        U::Off(reason) => ((*reason).to_owned(), false),
-        U::Waiting => ("Checks for updates shortly after launch, then every hour.".to_owned(), false),
-        U::Checking => ("Checking for updates…".to_owned(), false),
-        U::Current => ("Up to date. Checks every hour.".to_owned(), false),
-        U::Available { version } => (format!("Version {version} is out. Rewording can't update itself in this folder."), false),
-        U::Downloading { version, done, total } => {
-            (format!("Downloading version {version}… {}% ({:.0} of {:.0} MB)", local::percent(*done, *total), gb(*done), gb(*total)), false)
+/// The sidebar's pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    General,
+    Playground,
+    Model,
+}
+
+impl Pane {
+    const ALL: [Self; 3] = [Self::General, Self::Playground, Self::Model];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Playground => "Playground",
+            Self::Model => "Model",
         }
-        U::Ready { version } => (format!("Version {version} is ready."), false),
-        U::Installed { version } => (format!("Version {version} is installed and starts next time."), false),
+    }
+
+    fn glyph(self) -> &'static rune::Icon {
+        match self {
+            Self::General => &rune_kit::glyphs::KEYBOARD,
+            Self::Playground => &rune_kit::glyphs::CURSOR_TEXT,
+            Self::Model => &rune_kit::glyphs::SPARKLE,
+        }
+    }
+}
+
+/// Version, what the updater is doing, and Quit, at the foot of the sidebar like Hex.
+fn footer(k: &Kit) -> El {
+    use updater::Status as U;
+    let status = updater::status();
+    let (words, danger) = match &status {
+        U::Off(reason) => ((*reason).to_owned(), false),
+        U::Waiting | U::Current => ("Check for updates".to_owned(), false),
+        U::Checking => ("Checking for updates…".to_owned(), false),
+        U::Available { version } => (format!("Version {version} is out"), false),
+        U::Downloading { done, total, .. } => (format!("Downloading update {}%", local::percent(*done, *total)), false),
+        U::Ready { version } => (format!("Version {version} is ready"), false),
+        U::Installed { version } => (format!("Version {version} starts next time"), false),
         U::Failed(error) => (error.clone(), true),
     };
     let button = match &status {
@@ -228,23 +303,95 @@ fn updates_card(k: &Kit) -> El {
                 })
                 .build(k),
         ),
-        U::Waiting | U::Current | U::Failed(_) => Some(
-            Button::new("Check for updates")
-                .variant(ButtonVariant::Outline)
-                .on_press(|_: &mut SettingsUi| updater::check_now())
-                .build(k),
-        ),
-        U::Off(_) | U::Checking | U::Downloading { .. } | U::Installed { .. } => None,
+        _ => None,
     };
-    let words = col()
-        .grow(1.0)
+    let mut line = row()
+        .px(6.0)
+        .py(2.0)
+        .radius(k.radius.sm)
+        .child(text(words).font(k.ty.small).color(if danger { k.c.danger.fg } else { k.c.text_faint }).wrap());
+    if matches!(status, U::Waiting | U::Current | U::Failed(_)) {
+        line = line
+            .role("button")
+            .label("Check for updates")
+            .hover(k.c.hover)
+            .press(k.c.pressed)
+            .focusable(true)
+            .on_press(|_: &mut SettingsUi| updater::check_now());
+    }
+    let quit = Button::new("Quit").variant(ButtonVariant::GhostMuted).on_press_tx(|_: &mut SettingsUi, tx: &mut Tx| tx.quit()).build(k);
+    col()
+        .w_full()
         .gap(2.0)
-        .child(text(format!("Rewording {}", updater::VERSION)).font(k.ty.ui_medium).color(k.c.text_strong))
-        .child(text(detail).font(k.ty.text_xsmall).color(if danger { k.c.danger.fg } else { k.c.text_weak }).wrap());
-    card(k, vec![row().w_full().min_h(60.0).px(16.0).py(8.0).gap(16.0).center_y().child(words).children(button)])
+        .children(button.map(|b| row().px(6.0).pb(6.0).child(b)))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(text(format!("Version {}", updater::VERSION)).font(k.ty.small).color(k.c.text_weak).px(6.0))
+                .child(spacer())
+                .child(quit),
+        )
+        .child(line)
 }
 
-fn setting(k: &Kit, title: &str, description: Option<&str>, control: El) -> El {
+fn nav_item(s: &SettingsUi, k: &Kit, pane: Pane) -> El {
+    let on = s.pane == pane;
+    let ink = if on { k.c.text_strong } else { k.c.text_weak };
+    let mut item = row()
+        .key(format!("nav-{}", pane.label()))
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(k.radius.md)
+        .hover(if on { k.c.surface_raised_base } else { k.c.hover })
+        .press(k.c.pressed)
+        .role("tab")
+        .label(pane.label())
+        .focusable(true)
+        .on_press(move |s: &mut SettingsUi| s.pane = pane)
+        .child(rune::icon(pane.glyph(), 15.0).color(ink))
+        .child(text(pane.label()).font(k.ty.ui_medium).color(ink));
+    if on {
+        item = item.fill(k.c.surface_raised_base);
+    }
+    item
+}
+
+fn sidebar(s: &SettingsUi, k: &Kit) -> El {
+    col()
+        .w(200.0)
+        .h_full()
+        .pt(12.0)
+        .pb(10.0)
+        .px(8.0)
+        .gap(2.0)
+        .children(Pane::ALL.iter().map(|pane| nav_item(s, k, *pane)))
+        .child(spacer())
+        .child(footer(k))
+}
+
+/// The page beside the sidebar: its title over a rule, then its settings, scrolling.
+fn panel(k: &Kit, title: &str, body: Vec<El>) -> El {
+    let content = col().key(format!("pane-{title}")).w_full().padding(16.0).gap(20.0).children(body);
+    col()
+        .grow(1.0)
+        .h_full()
+        .mt(8.0)
+        .mr(8.0)
+        .mb(8.0)
+        .radius(k.radius.lg)
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_weak)
+        .clip_rounded(k.radius.lg)
+        .child(row().w_full().h(52.0).px(20.0).center_y().child(text(title.to_owned()).font(k.ty.body_medium).color(k.c.text_strong)))
+        .child(el().h(1.0).w_full().fill(k.c.border_weak))
+        .child(col().key("scroll").w_full().grow(1.0).shrink().scroll(rune::ScrollSpec { stick_bottom: false }).child(content))
+}
+
+pub(crate) fn setting(k: &Kit, title: &str, description: Option<&str>, control: El) -> El {
     let mut words = col().grow(1.0).gap(2.0).child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_strong));
     if let Some(description) = description {
         words = words.child(text(description.to_owned()).font(k.ty.text_xsmall).color(k.c.text_weak).wrap());
@@ -260,7 +407,7 @@ fn setting(k: &Kit, title: &str, description: Option<&str>, control: El) -> El {
         .child(control)
 }
 
-fn card(k: &Kit, rows: Vec<El>) -> El {
+pub(crate) fn card(k: &Kit, rows: Vec<El>) -> El {
     let mut card = col().w_full().radius(k.radius.lg).fill(k.c.surface_raised_base).border(1.0, k.c.border_weak);
     let count = rows.len();
     for (i, item) in rows.into_iter().enumerate() {
@@ -280,7 +427,7 @@ fn section(k: &Kit, label: &str, body: El) -> El {
         .child(body)
 }
 
-fn toggle(k: &Kit, key: &str, on: bool, label: &str, f: impl Fn(&mut SettingsUi) + 'static) -> El {
+pub(crate) fn toggle(k: &Kit, key: &str, on: bool, label: &str, f: impl Fn(&mut SettingsUi) + 'static) -> El {
     Switch::new(on)
         .label(label.to_owned())
         .hide_label()
@@ -292,7 +439,8 @@ fn toggle(k: &Kit, key: &str, on: bool, label: &str, f: impl Fn(&mut SettingsUi)
         .key(key.to_owned())
 }
 
-fn status_line(s: &SettingsUi, k: &Kit) -> El {
+/// Whether the shortcut works now, and a way into the playground.
+fn status_card(s: &SettingsUi, k: &Kit) -> El {
     let blocker = match s.engine {
         Engine::Local => match local::status() {
             Status::Ready | Status::Loading | Status::Unloaded => None,
@@ -302,16 +450,34 @@ fn status_line(s: &SettingsUi, k: &Kit) -> El {
         Engine::OpenRouter if s.api_key.text.trim().is_empty() => Some("Add an OpenRouter API key to start".to_owned()),
         Engine::OpenRouter => None,
     };
-    let (ready, words) = match (blocker, s.hotkey.shortcut()) {
-        (Some(blocker), _) => (false, blocker),
-        (None, Some(shortcut)) => (true, format!("Ready. Highlight text and press {}", shortcut.keycaps().join(" "))),
-        (None, None) => (false, "Choose a shortcut to start".to_owned()),
+    let (ready, title, detail) = match (blocker, s.hotkey.shortcut()) {
+        (Some(blocker), _) => (false, "Not ready yet", blocker),
+        (None, Some(shortcut)) => (true, "Ready", format!("Highlight text anywhere and press {}", shortcut.keycaps().join(" "))),
+        (None, None) => (false, "No shortcut", "Choose a shortcut to start".to_owned()),
     };
-    row()
-        .gap(8.0)
-        .center_y()
-        .child(el().size(8.0, 8.0).radius(4.0).fill(if ready { k.c.success.fg } else { k.c.warning.fg }))
-        .child(text(words).font(k.ty.ui).color(if ready { k.c.text_weak } else { k.c.text_strong }))
+    // A problem saving settings or registering the shortcut shows here.
+    let (detail, danger) = match &s.status {
+        Some((error, true)) => (error.clone(), true),
+        _ => (detail, false),
+    };
+    let words = col()
+        .grow(1.0)
+        .gap(2.0)
+        .child(text(title).font(k.ty.ui_medium).color(k.c.text_strong))
+        .child(text(detail).font(k.ty.text_xsmall).color(if danger { k.c.danger.fg } else { k.c.text_weak }).wrap());
+    let try_it = Button::new("Try it").on_press(|s: &mut SettingsUi| s.pane = Pane::Playground).build(k);
+    card(k, vec![
+        row()
+            .w_full()
+            .min_h(60.0)
+            .px(16.0)
+            .py(8.0)
+            .gap(12.0)
+            .center_y()
+            .child(el().size(8.0, 8.0).radius(4.0).fill(if ready { k.c.success.fg } else { k.c.warning.fg }))
+            .child(words)
+            .child(try_it),
+    ])
 }
 
 const ENGINE_LABELS: [&str; 2] = ["On this PC", "OpenRouter"];
@@ -331,7 +497,7 @@ fn engine_label(engine: Engine) -> &'static str {
 }
 
 /// The on-device model: what it is, and its download or load progress.
-fn local_card(k: &Kit, engine_select: El, unload_select: El) -> El {
+pub(crate) fn model_row(k: &Kit) -> El {
     let gb = |bytes: u64| bytes as f64 / 1e9;
     let status = local::status();
     let (detail, danger) = match &status {
@@ -369,10 +535,13 @@ fn local_card(k: &Kit, engine_select: El, unload_select: El) -> El {
             .on_press(|_: &mut SettingsUi| local::start(true))
             .build(k)
     });
-    let model_row = row().w_full().min_h(60.0).px(16.0).py(8.0).gap(16.0).center_y().child(words).children(action);
+    row().w_full().min_h(60.0).px(16.0).py(8.0).gap(16.0).center_y().child(words).children(action)
+}
+
+fn local_card(k: &Kit, engine_select: El, unload_select: El) -> El {
     card(k, vec![
         setting(k, "Runs on", Some("Your PC needs no key. OpenRouter runs bigger models online."), engine_select),
-        model_row,
+        model_row(k),
         setting(
             k,
             "Free memory when unused",
@@ -385,20 +554,6 @@ fn local_card(k: &Kit, engine_select: El, unload_select: El) -> El {
 pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
     let k = rune_theme_opencode::kit(cx.system_dark());
     let mut layer = Vec::new();
-
-    let header = col()
-        .w_full()
-        .gap(6.0)
-        .px(16.0)
-        .child(text("Rewording").font(rune::TextStyle { size: 20.0, ..k.ty.body_medium }.lh(28.0)).color(k.c.text_strong))
-        .child(
-            text("Highlight text anywhere and press the shortcut. In a text box it's rewritten in place; anywhere else you get a quick explanation.")
-                .font(k.ty.ui)
-                .color(k.c.text_weak)
-                .wrap(),
-        )
-        .child(el().h(4.0))
-        .child(status_line(s, k));
 
     let labels: Vec<&str> = Mode::ALL.iter().map(|m| m.label()).collect();
     let mode = Select::new("mode", &labels)
@@ -419,24 +574,6 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         .width(160.0)
         .on_change(|s: &mut SettingsUi, shortcut, tx| s.rebind(shortcut, tx))
         .build(k);
-    let mut basics = vec![
-        setting(k, "Shortcut", Some("Press it with text highlighted."), recorder),
-        setting(k, "Default action", Some("What the shortcut does in a text box."), mode),
-    ];
-    if s.mode == Mode::Custom {
-        basics.push(
-            col().w_full().px(16.0).pb(12.0).child(
-                TextArea::new(&s.custom_prompt)
-                    .label("Custom instruction")
-                    .placeholder("e.g. Rewrite this as a haiku")
-                    .auto_grow(2, 6)
-                    .on_edit(|s: &mut SettingsUi| &mut s.custom_prompt)
-                    .on_change(|s: &mut SettingsUi, tx: &mut Tx| s.save_soon(tx))
-                    .build(k),
-            ),
-        );
-    }
-
     let eye = IconButton::new(if s.reveal_key { k.glyph.eye_off } else { k.glyph.eye })
         .variant(IconButtonVariant::Ghost)
         .label(if s.reveal_key { "Hide key" } else { "Show key" })
@@ -503,6 +640,15 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
             }
         })
         .build(k, &mut layer);
+    if let Some(step) = s.tour {
+        let tour_model = match s.engine {
+            Engine::Local => model_row(k),
+            Engine::OpenRouter => setting(k, "API key", Some("Stored in Windows Credential Manager."), key_input),
+        };
+        let page = tour::view(s, k, step, recorder, tour_model);
+        let base = col().w_full().fill(k.c.bg_base).hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT).child(page);
+        return rune_kit::root(base, layer);
+    }
     let model = match s.engine {
         Engine::Local => local_card(k, engine_select, unload_select),
         Engine::OpenRouter => card(k, vec![
@@ -537,31 +683,40 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         setting(k, "Launch at login", None, toggle(k, "login", s.launch_at_login, "Launch at login", |s| s.launch_at_login ^= true)),
     ]);
 
-    let saved_note = match &s.status {
-        Some((message, true)) => text(message.clone()).font(k.ty.small).color(k.c.danger.fg).wrap(),
-        Some((message, false)) => text(message.clone()).font(k.ty.small).color(k.c.text_faint),
-        None => el(),
-    };
-    let footer = row()
-        .w_full()
-        .px(16.0)
-        .center_y()
-        .child(saved_note)
-        .child(spacer())
-        .child(Button::new("Quit Rewording").variant(ButtonVariant::Ghost).on_press_tx(|_: &mut SettingsUi, tx: &mut Tx| tx.quit()).build(k));
+    let mut basics = vec![
+        setting(k, "Shortcut", Some("Press it with text highlighted."), recorder),
+        setting(k, "Default action", Some("What the shortcut does in a text box."), mode),
+    ];
+    if s.mode == Mode::Custom {
+        basics.push(
+            col().w_full().px(16.0).pb(12.0).child(
+                TextArea::new(&s.custom_prompt)
+                    .label("Custom instruction")
+                    .placeholder("e.g. Rewrite this as a haiku")
+                    .auto_grow(2, 6)
+                    .on_edit(|s: &mut SettingsUi| &mut s.custom_prompt)
+                    .on_change(|s: &mut SettingsUi, tx: &mut Tx| s.save_soon(tx))
+                    .build(k),
+            ),
+        );
+    }
 
-    let page = col()
-        .key("page")
+    let general = vec![
+        status_card(s, k),
+        card(k, basics),
+        section(k, "Behaviour", behaviour),
+    ];
+    let body = match s.pane {
+        Pane::General => general,
+        Pane::Playground => vec![playground::card(s, k, true)],
+        Pane::Model => vec![model],
+    };
+    let base = row()
         .w_full()
-        .padding(16.0)
-        .pt(20.0)
-        .gap(20.0)
-        .child(header)
-        .child(card(k, basics))
-        .child(section(k, "Model", model))
-        .child(section(k, "Behaviour", behaviour))
-        .child(section(k, "Updates", updates_card(k)))
-        .child(footer);
-    let base = col().w_full().fill(k.c.bg_base).hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT).child(page);
+        .h_full()
+        .fill(k.c.bg_deep)
+        .hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .child(sidebar(s, k))
+        .child(panel(k, s.pane.label(), body));
     rune_kit::root(base, layer)
 }

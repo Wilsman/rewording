@@ -30,6 +30,7 @@ struct Stored {
     #[serde(alias = "showQuickSwitcher")]
     show_switcher: Option<bool>,
     unload_idle_minutes: Option<u32>,
+    onboarded: Option<bool>,
 }
 
 fn app_data() -> Option<PathBuf> {
@@ -44,13 +45,11 @@ fn legacy_path() -> Option<PathBuf> {
     app_data().map(|dir| dir.join("dev.rewording.tauri-preview").join("settings.json"))
 }
 
-fn read_stored() -> Stored {
-    [settings_path(), legacy_path()]
-        .into_iter()
-        .flatten()
-        .find_map(|path| std::fs::read_to_string(path).ok())
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+/// The saved settings, and whether there were any (an install from before the tour).
+fn read_stored() -> (Stored, bool) {
+    let raw = [settings_path(), legacy_path()].into_iter().flatten().find_map(|path| std::fs::read_to_string(path).ok());
+    let found = raw.is_some();
+    (raw.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default(), found)
 }
 
 /// Turns Tauri's `Control+Shift+Space` into Rune's `ctrl+shift+space`.
@@ -102,7 +101,7 @@ fn save_api_key(api_key: &str) -> Result<(), String> {
 }
 
 pub fn load() -> Settings {
-    let stored = read_stored();
+    let (stored, existing) = read_stored();
     let defaults = Settings::default();
     Settings {
         engine: match env_value("REWORDING_ENGINE").as_deref() {
@@ -130,6 +129,8 @@ pub fn load() -> Settings {
         show_switcher: stored.show_switcher.unwrap_or(defaults.show_switcher),
         // At most a day, like Hex.
         unload_idle_minutes: stored.unload_idle_minutes.unwrap_or(defaults.unload_idle_minutes).min(24 * 60),
+        // An existing install skips the tour; REWORDING_TOUR=1 shows it again.
+        onboarded: env_value("REWORDING_TOUR").is_none() && stored.onboarded.unwrap_or(existing),
     }
 }
 
@@ -153,6 +154,7 @@ pub fn save(settings: &Settings, key_changed: bool) -> Result<(), String> {
         summarize_outside_inputs: Some(settings.summarize_outside_inputs),
         show_switcher: Some(settings.show_switcher),
         unload_idle_minutes: Some(settings.unload_idle_minutes),
+        onboarded: Some(settings.onboarded),
     };
     let json = serde_json::to_string_pretty(&stored).map_err(|error| error.to_string())?;
     std::fs::write(&path, json).map_err(|error| format!("Couldn't save settings: {error}"))?;

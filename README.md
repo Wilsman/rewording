@@ -19,6 +19,13 @@ with no web view. It uses `rune-kit` and the OpenCode theme, styled after
 [Hex](https://github.com/anomalyco/hex). It lives in the tray, and a click on
 the icon opens Settings.
 
+The first launch opens a short tour, like Hex's: welcome, setup (the model
+download and the shortcut), a try-it step, and done. Settings has a
+Playground page with sample text where the shortcut runs for real: a rewrite,
+another version from the strip, and an explanation, each ticked off once it
+works. In Rewording's own window the shortcut only works there.
+`REWORDING_TOUR=1` shows the tour again without touching saved settings.
+
 ## Runs on your PC
 
 Like Hex, the model runs on your own machine. On first launch Rewording

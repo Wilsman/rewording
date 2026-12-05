@@ -20,6 +20,7 @@ use crate::screen::{self, Placement, PxRect};
 use crate::targets;
 use crate::ui::bubble::{self, Bubble};
 use crate::ui::pill::{self, Phase, Pill};
+use crate::ui::settings::SettingsUi;
 
 /// A version the switcher can put in place of the selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,9 +29,20 @@ pub enum Choice {
     Original,
 }
 
+/// A try in the playground (in Settings or the first-run tour). The shortcut
+/// works in Rewording's own window only there, and the playground says which
+/// part was used, since its sample paragraph is read-only text, not a box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Practice {
+    Reword,
+    Swap,
+    Explain,
+}
+
 pub enum Job {
     /// The hotkey fired over `target` (the foreground window then).
-    Hotkey { target: Option<String> },
+    /// `practice` is set for a press in the playground.
+    Hotkey { target: Option<String>, practice: Option<Practice> },
     Swap(Choice),
     RewordFromBubble,
     DismissBubble,
@@ -58,6 +70,8 @@ struct Session {
     /// The text sitting in the target now, which a swap has to reselect.
     current: String,
     choice: Choice,
+    /// Started in the playground, so a swap counts as practice too.
+    practice: bool,
     format: OutputFormat,
     venue: Venue,
     cache: HashMap<Choice, String>,
@@ -84,6 +98,14 @@ pub struct Shared {
     pub pill: OverlayHandle<Pill>,
     pub bubble: OverlayHandle<Bubble>,
     pub jobs: Sender<Job>,
+    /// Ticks off what the playground has been used for.
+    pub window: rune::AppHandle<SettingsUi>,
+}
+
+impl Shared {
+    fn practiced(&self, practice: Practice) {
+        self.window.update(move |s, _| s.practiced(practice));
+    }
 }
 
 pub fn settings(shared: &Shared) -> Settings {
@@ -122,9 +144,9 @@ fn handle_value(handle: &Option<String>) -> Option<isize> {
 impl Worker {
     fn handle(&mut self, job: Job) {
         match job {
-            Job::Hotkey { target } => {
+            Job::Hotkey { target, practice } => {
                 BUSY.store(true, Ordering::Release);
-                self.hotkey(target);
+                self.hotkey(target, practice);
                 BUSY.store(false, Ordering::Release);
             }
             Job::Swap(choice) => {
@@ -137,7 +159,7 @@ impl Worker {
                     self.hide_bubble();
                     BUSY.store(true, Ordering::Release);
                     let snapshot = automation::save_clipboard().ok();
-                    self.reword(target, text, None, snapshot);
+                    self.reword(target, text, None, snapshot, false);
                     BUSY.store(false, Ordering::Release);
                 }
             }
@@ -193,8 +215,8 @@ impl Worker {
 
     // -- the hotkey --------------------------------------------------------
 
-    fn hotkey(&mut self, target: Option<String>) {
-        if automation::is_own_window(target.as_deref()) {
+    fn hotkey(&mut self, target: Option<String>, practice: Option<Practice>) {
+        if practice.is_none() && automation::is_own_window(target.as_deref()) {
             return;
         }
         self.hide_pill();
@@ -222,7 +244,10 @@ impl Worker {
         if wait_for_release().is_err() {
             return;
         }
-        let editable = !settings.summarize_outside_inputs || accepts_text(target.as_deref());
+        let editable = match practice {
+            Some(practice) => practice == Practice::Reword,
+            None => !settings.summarize_outside_inputs || accepts_text(target.as_deref()),
+        };
         let anchor = automation::capture_text_anchor(target.as_deref());
         let top = automation::capture_selection_top(target.as_deref());
         let snapshot = match automation::save_clipboard() {
@@ -243,10 +268,10 @@ impl Worker {
         };
         eprintln!("rewording: copied {} chars in {} ms (editable: {editable})", text.chars().count(), started.elapsed().as_millis());
         if editable {
-            self.reword(target, text, top, Some(snapshot));
+            self.reword(target, text, top, Some(snapshot), practice.is_some());
         } else {
             let _ = automation::restore_clipboard(&snapshot);
-            self.explain(target, text, anchor, top);
+            self.explain(target, text, anchor, top, practice.is_some());
         }
     }
 
@@ -258,7 +283,14 @@ impl Worker {
 
     // -- rewording ---------------------------------------------------------
 
-    fn reword(&mut self, target: Option<String>, text: String, top: Option<ScreenPoint>, snapshot: Option<automation::ClipboardSnapshot>) {
+    fn reword(
+        &mut self,
+        target: Option<String>,
+        text: String,
+        top: Option<ScreenPoint>,
+        snapshot: Option<automation::ClipboardSnapshot>,
+        practice: bool,
+    ) {
         let settings = settings(&self.shared);
         let mode = settings.default_mode;
         let anchor = automation::capture_text_anchor(target.as_deref())
@@ -309,7 +341,10 @@ impl Worker {
                 let mut cache = HashMap::new();
                 cache.insert(choice, output.clone());
                 cache.insert(Choice::Original, text.clone());
-                self.session = Some(Session { target, original: text, current: output, choice, format, venue, cache });
+                self.session = Some(Session { target, original: text, current: output, choice, format, venue, cache, practice });
+                if practice {
+                    self.shared.practiced(Practice::Reword);
+                }
                 if settings.show_switcher {
                     self.set_pill(Phase::Ready { current: choice, pending: None }, Some(PILL_IDLE));
                 } else {
@@ -363,6 +398,9 @@ impl Worker {
             Ok(true) => {
                 session.current = replacement;
                 session.choice = choice;
+                if session.practice {
+                    self.shared.practiced(Practice::Swap);
+                }
                 self.set_pill(Phase::Ready { current: choice, pending: None }, Some(PILL_IDLE));
             }
             Ok(false) => self.pill_message(
@@ -376,14 +414,15 @@ impl Worker {
 
     // -- explaining --------------------------------------------------------
 
-    fn explain(&mut self, target: Option<String>, text: String, anchor: Option<ScreenPoint>, top: Option<ScreenPoint>) {
+    fn explain(&mut self, target: Option<String>, text: String, anchor: Option<ScreenPoint>, top: Option<ScreenPoint>, practice: bool) {
         let settings = settings(&self.shared);
         let anchor = anchor.or_else(automation::cursor_position).unwrap_or(ScreenPoint { x: 200, y: 200 });
         let at = screen::place(top, anchor, bubble::SIZE, 2.0, false);
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let chars = text.chars().count();
         let above = at.above;
-        let can_reword = target.is_some();
+        // The playground's paragraph is read-only, so there is nothing to reword.
+        let can_reword = target.is_some() && !practice;
         self.shared.bubble.update(move |b, _| {
             b.status = bubble::Status::Reading { chars };
             b.insight = None;
@@ -399,6 +438,7 @@ impl Worker {
 
         let overlay = self.shared.bubble.clone();
         let live = self.generation.clone();
+        let shared = self.shared.clone();
         thread::spawn(move || {
             let current = |live: &AtomicU64| live.load(Ordering::Acquire) == generation;
             let mut last_push = Instant::now() - Duration::from_secs(1);
@@ -442,6 +482,9 @@ impl Worker {
             }
             match result {
                 Ok(reply) => {
+                    if practice {
+                        shared.practiced(Practice::Explain);
+                    }
                     let (insight, body) = ai::split_insight(&reply);
                     let body = body.to_owned();
                     overlay.update(move |b, _| {

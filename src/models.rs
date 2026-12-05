@@ -130,6 +130,8 @@ pub struct Settings {
     pub show_switcher: bool,
     /// Minutes the on-device model may sit unused before it's freed; 0 keeps it loaded.
     pub unload_idle_minutes: u32,
+    /// The first-run tour was finished or skipped.
+    pub onboarded: bool,
 }
 
 /// Installs from before quality-focused defaults move off this model on load.
@@ -159,6 +161,7 @@ impl Default for Settings {
             summarize_outside_inputs: true,
             show_switcher: true,
             unload_idle_minutes: 0,
+            onboarded: false,
         }
     }
 }
