@@ -3,15 +3,16 @@
 //! A newer release downloads in the background, its size and SHA-256 (from
 //! GitHub's asset digest) are checked, and its `rewording.exe` waits in
 //! `%LOCALAPPDATA%\Rewording\updates` until the user restarts. Checks go on
-//! while one waits, so a newer release replaces it. Restart to update swaps
-//! the exe and starts the new one; quitting with an update waiting installs it
-//! too, for the next launch.
+//! while one waits, so a newer release replaces it. Restart to update starts
+//! the new one; quitting with an update waiting installs it too, for the next
+//! launch.
 //!
-//! Rewording is one portable exe, so installing renames the running exe to
-//! `rewording.exe.old` (Windows allows that while it runs), copies the new one
-//! into its place, and the next launch deletes the old one. Development builds
-//! and builds run from `target\` never check; a copy in a folder it can't
-//! write to only links to the download.
+//! Rewording is one exe (installed by installer/rewording.iss, or unzipped
+//! anywhere). To install, the downloaded exe runs with `--install-update`: it
+//! waits for the running copy to exit, copies itself over it, and keeps the
+//! Apps & Features version current. Development builds and builds run from
+//! `target\` never check; a copy in a folder it can't write to only links to
+//! the download.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -158,18 +159,17 @@ pub fn check_now() {
     WAKE.notify_all();
 }
 
-/// Removes what an earlier update left: the old exe, and downloads from a
-/// session that ended without installing them.
+/// Removes what an earlier update left: the update that installed this copy
+/// (still exiting, perhaps), downloads from a session that ended without
+/// installing them, and the `.old` exe older versions left beside it.
 fn clean_up(exe: &Path) {
-    let old = exe.with_extension("exe.old");
-    let dir = updates_dir();
+    let leftovers: Vec<PathBuf> = [Some(exe.with_extension("exe.old")), Some(exe.with_extension("exe.new")), updates_dir()].into_iter().flatten().collect();
     std::thread::spawn(move || {
-        if let Some(dir) = dir {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-        // The previous process may still be letting go of it.
         for _ in 0..20 {
-            if !old.exists() || std::fs::remove_file(&old).is_ok() {
+            for path in &leftovers {
+                let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+            }
+            if leftovers.iter().all(|path| !path.exists()) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -348,64 +348,116 @@ fn unpack(zip_path: &Path, dir: &Path) -> Result<PathBuf, String> {
 // ---------------------------------------------------------------------------
 // Installing
 
-/// Puts the waiting exe in place of the running one. The running process
-/// carries on from `rewording.exe.old` until it exits.
-fn install() -> Result<(PathBuf, String), String> {
+/// The argument that makes a downloaded update install itself:
+/// `rewording.exe --install-update <installed exe> <pid> [--relaunch]`.
+pub const INSTALL_UPDATE: &str = "--install-update";
+
+/// Hands the waiting update over to its own exe, which installs itself once
+/// this process has exited (`finish_install`). The running exe is never
+/// touched: on a first run the graphics driver keeps it open for up to
+/// 20 s while it compiles shaders, so it can't be renamed or replaced then.
+fn hand_over(relaunch: bool) -> Result<(), String> {
     let staged = core().staged.take().ok_or("No update is ready.")?;
-    let exe = std::env::current_exe().map_err(|error| format!("Couldn't find Rewording's own file: {error}"))?;
-    let old = exe.with_extension("exe.old");
-    let _ = std::fs::remove_file(&old);
     let put_back = |error: String| {
         core().staged = Some(staged.clone());
         error
     };
-    std::fs::rename(&exe, &old).map_err(|error| put_back(format!("Couldn't replace Rewording: {error}")))?;
-    if let Err(error) = std::fs::copy(&staged.exe, &exe) {
-        let _ = std::fs::remove_file(&exe);
-        let _ = std::fs::rename(&old, &exe);
-        return Err(put_back(format!("Couldn't install the update: {error}")));
+    let target = std::env::current_exe().map_err(|error| put_back(format!("Couldn't find Rewording's own file: {error}")))?;
+    let mut command = std::process::Command::new(&staged.exe);
+    command.arg(INSTALL_UPDATE).arg(&target).arg(std::process::id().to_string());
+    if relaunch {
+        command.arg("--relaunch");
     }
-    let _ = staged.exe.parent().map(std::fs::remove_dir_all);
+    detach(&mut command);
+    command.spawn().map_err(|error| put_back(format!("Couldn't start the update: {error}")))?;
     set_status(Status::Installed { version: staged.version.clone() });
-    eprintln!("updater: installed version {}", staged.version);
-    Ok((exe, staged.version))
+    eprintln!("updater: handed version {} over to install itself", staged.version);
+    Ok(())
 }
 
-/// Restart to update: installs the waiting update and starts it. The new
-/// process waits for this one to exit; the caller quits next.
+fn detach(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+}
+
+/// Restart to update: the update installs itself once this process exits,
+/// then starts. The caller quits next.
 pub fn restart() -> Result<(), String> {
-    let (exe, _) = install()?;
-    let mut command = std::process::Command::new(&exe);
-    command.arg(AFTER_UPDATE).arg(std::process::id().to_string());
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
-    command.spawn().map(drop).map_err(|error| format!("Installed, but couldn't start the new version: {error}. Start Rewording again."))
+    hand_over(true)
 }
 
 /// Quitting with an update waiting installs it, so the next launch runs it.
 pub fn install_on_quit() {
     if core().staged.is_some() {
-        if let Err(error) = install() {
+        if let Err(error) = hand_over(false) {
             eprintln!("updater: couldn't install on quit: {error}");
         }
     }
 }
 
-/// The argument a restarted Rewording gets, with the pid of the one it replaces.
-pub const AFTER_UPDATE: &str = "--after-update";
+/// `--install-update`, run from the downloaded exe: waits for the Rewording
+/// it replaces to exit, copies this exe over it, and starts it again when
+/// asked. If the copy fails, the old version starts as before.
+pub fn finish_install(args: &[String]) {
+    let (Some(target), Some(pid)) = (args.get(2).map(PathBuf::from), args.get(3).and_then(|pid| pid.parse::<u32>().ok())) else { return };
+    let relaunch = args.iter().any(|arg| arg == "--relaunch");
+    wait_for(pid, Duration::from_secs(60));
+    match std::env::current_exe().map_err(|error| error.to_string()).and_then(|me| replace(&me, &target)) {
+        Ok(()) => follow_in_apps_and_features(&target, VERSION),
+        Err(error) => eprintln!("updater: couldn't install version {VERSION}: {error}"),
+    }
+    if relaunch {
+        let mut command = std::process::Command::new(&target);
+        detach(&mut command);
+        let _ = command.spawn();
+    }
+}
 
-/// Waits (at most 15 s) for the Rewording that started this one to exit, so the
-/// single-instance check finds it gone.
-pub fn wait_for(pid: u32) {
+/// Copies `source` beside `target`, then swaps it in, retrying for up to 30 s
+/// while something (an antivirus scan, the exiting process) still holds it.
+fn replace(source: &Path, target: &Path) -> Result<(), String> {
+    let new = target.with_extension("exe.new");
+    let started = std::time::Instant::now();
+    loop {
+        let result = std::fs::copy(source, &new).and_then(|_| std::fs::rename(&new, target));
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) if started.elapsed() < Duration::from_secs(30) => {
+                eprintln!("updater: waiting to replace {}: {error}", target.display());
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&new);
+                return Err(error.to_string());
+            }
+        }
+    }
+}
+
+/// The installer's Apps & Features entry (installer/rewording.iss, its AppId).
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B6FA34A7-4D0D-4558-B64C-40AD36FF3CCA}_is1";
+
+/// Shows the new version in Apps & Features, as Hex does, when `exe` is the
+/// installed copy. A portable copy has no entry, or another folder's.
+fn follow_in_apps_and_features(exe: &Path, version: &str) {
+    use winreg::{RegKey, enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE}};
+    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(UNINSTALL_KEY, KEY_READ | KEY_SET_VALUE) else { return };
+    let Ok(location) = key.get_value::<String, _>("InstallLocation") else { return };
+    let installed = Path::new(location.trim_end_matches('\\'));
+    if exe.parent().is_some_and(|dir| dir.as_os_str().eq_ignore_ascii_case(installed.as_os_str())) {
+        let _ = key.set_value("DisplayVersion", &version.to_owned());
+    }
+}
+
+/// Waits, at most `limit`, for process `pid` to exit.
+fn wait_for(pid: u32, limit: Duration) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
     unsafe {
         if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            WaitForSingleObject(process, 15_000);
+            WaitForSingleObject(process, limit.as_millis() as u32);
             let _ = CloseHandle(process);
         }
     }

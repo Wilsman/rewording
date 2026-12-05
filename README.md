@@ -67,6 +67,15 @@ OpenRouter is still there under Settings > Runs on, for bigger online models.
 - **Never pastes into the wrong window.** If you've moved to another window
   when the reply arrives, the result goes on your clipboard instead.
 
+## Install
+
+Download `rewording-setup-x64.exe` from the latest release and run it. It
+installs for your user only (no admin prompt) into
+`%LOCALAPPDATA%\Programs\Rewording`, adds a Start Menu shortcut and an Apps &
+Features entry, and opens Rewording. Uninstalling asks whether to also delete
+the settings and the downloaded model. `rewording-windows-x64.zip` is the same
+app without the installer.
+
 ## Updates
 
 Like Hex, Rewording updates itself. It checks this repo's latest release 10
@@ -76,6 +85,11 @@ SHA-256 are checked against GitHub's before it's kept. Settings and the tray
 menu then offer Restart to update; quitting installs it too, for next time.
 Builds run from `target\` and debug builds don't check. A copy in a folder it
 can't write to links to the download instead.
+
+The new version installs itself: Rewording starts the downloaded exe as a
+helper and exits, and the helper waits for it, copies itself over
+`rewording.exe` (retrying while Windows still holds the old file), updates the
+Apps & Features version and, for Restart to update, starts Rewording again.
 
 ## Run
 
@@ -122,14 +136,25 @@ entries must move with it (see Rune's README, "Depending on Rune").
 Bump `version` in `Cargo.toml`, commit, then:
 
 ```powershell
-.\scripts\release.ps1 -Publish -NotesFile notes.md
+.\scripts\release.ps1 -Publish -NotesFile notes.md   # notes optional; keep the file outside the repo
 ```
 
-It builds `dist\rewording-windows-x64.zip` (the name and layout the updater
-expects) with its own cargo cache under `target\dist`, so no path from your
-user profile ends up in the exe, and stops if the exe still contains your user
-name, profile path, PC name or git email. Then it tags HEAD, pushes, and
-publishes the GitHub release. Without `-Publish` it only builds and checks.
+That tags HEAD and pushes the tag. The Release workflow
+(`.github/workflows/release.yml`) then builds on GitHub: it runs
+`scripts/release.ps1`, which builds `dist\rewording-windows-x64.zip` (the
+name and layout the updater expects) with its own cargo cache under
+`target\dist`, runs the tests, and stops if the exe contains the build
+machine's user name, profile path, PC name or git email. It then compiles
+`installer\rewording.iss` with Inno Setup 6 into
+`dist\rewording-setup-x64.exe` and checks that the same way. The workflow
+uploads both to a draft release and then publishes it, so the updater never
+sees a release without its zip. With `-NotesFile` the draft carries your notes;
+without it GitHub writes them. To build a tag again, run the workflow from the
+Actions tab with that tag.
+
+`.\scripts\release.ps1` without `-Publish` does the same build and checks
+locally. It needs [Inno Setup 6](https://jrsoftware.org/isdl.php), or
+`$env:ISCC` pointing at `ISCC.exe`.
 
 To try an update end to end, serve a copy of the release JSON (`tag_name`,
 and an asset with `name`, `size`, `digest` and `browser_download_url`) and
