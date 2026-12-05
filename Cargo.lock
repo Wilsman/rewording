@@ -3191,7 +3191,7 @@ dependencies = [
 
 [[package]]
 name = "rewording"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clipboard-win",
  "keyring",
