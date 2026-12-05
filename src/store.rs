@@ -14,6 +14,8 @@ const KEYRING_SERVICE: &str = "dev.rewording.tauri-preview";
 const KEYRING_USER: &str = "openrouter-api-key";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Rewording";
+/// Passed by the launch-at-login entry, so a start at login stays in the tray.
+pub const LOGIN_ARG: &str = "--login";
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -169,6 +171,19 @@ fn login_item_enabled() -> bool {
         .is_ok()
 }
 
+/// Entries saved before `LOGIN_ARG` existed start without it, so they gain it.
+/// Only an entry for this exe changes, so a copy run from elsewhere leaves it be.
+pub fn add_login_arg() {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let (Ok(exe), Ok(key)) = (std::env::current_exe(), RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY)) else { return };
+    let Ok(command) = key.get_value::<String, _>(RUN_VALUE) else { return };
+    if command.eq_ignore_ascii_case(&format!("\"{}\"", exe.display())) {
+        if let Err(error) = set_login_item(true) {
+            eprintln!("store: {error}");
+        }
+    }
+}
+
 fn set_login_item(enabled: bool) -> Result<(), String> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
@@ -176,7 +191,7 @@ fn set_login_item(enabled: bool) -> Result<(), String> {
         .map_err(|error| format!("Couldn't open Windows startup apps: {error}"))?;
     if enabled {
         let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-        key.set_value(RUN_VALUE, &format!("\"{}\"", exe.display()))
+        key.set_value(RUN_VALUE, &format!("\"{}\" {LOGIN_ARG}", exe.display()))
             .map_err(|error| format!("Couldn't add Rewording to startup apps: {error}"))
     } else {
         match key.delete_value(RUN_VALUE) {

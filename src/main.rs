@@ -119,8 +119,12 @@ fn main() {
         }
         Engine::OpenRouter => saved.api_key.trim().is_empty(),
     };
-    // Like Hex, a first run opens on the tour.
-    if !has_tray || needs_setup || !saved.onboarded {
+    // Settings opens on every launch, including the restart after an update,
+    // except a start at login, which stays in the tray. A first run opens on
+    // the tour (like Hex), even at login.
+    store::add_login_arg();
+    let at_login = args.iter().any(|arg| arg == store::LOGIN_ARG);
+    if !at_login || !has_tray || needs_setup || !saved.onboarded {
         window.open();
     }
     app.run();
