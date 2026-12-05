@@ -4,7 +4,7 @@ Highlight text anywhere on Windows and press **Ctrl+Shift+Space**:
 
 - **In a text box** it's rewritten in place. A small pill then floats above the
   text with other versions (Proofread, Shorter, Friendlier, Professional,
-  Longer, Simpler, Original). Click one to swap it in. Every version is made
+  Longer, Simpler, Code, Original). Click one to swap it in. Every version is made
   from your original text.
 - **Anywhere else** (web pages, PDFs, read-only views) a bubble explains it.
   The model picks what fits: a summary, an answer to a question, a definition

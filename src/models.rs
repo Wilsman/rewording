@@ -13,11 +13,12 @@ pub enum Mode {
     Professional,
     Expand,
     Simplify,
+    Code,
     Custom,
 }
 
 impl Mode {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Rewrite,
         Self::Proofread,
         Self::Concise,
@@ -25,11 +26,12 @@ impl Mode {
         Self::Professional,
         Self::Expand,
         Self::Simplify,
+        Self::Code,
         Self::Custom,
     ];
 
     /// The modes the switcher offers after a reword (Custom stays in settings).
-    pub const SWITCHER: [Self; 7] = [
+    pub const SWITCHER: [Self; 8] = [
         Self::Rewrite,
         Self::Proofread,
         Self::Concise,
@@ -37,6 +39,7 @@ impl Mode {
         Self::Professional,
         Self::Expand,
         Self::Simplify,
+        Self::Code,
     ];
 
     pub fn label(self) -> &'static str {
@@ -48,6 +51,7 @@ impl Mode {
             Self::Professional => "Professional",
             Self::Expand => "Longer",
             Self::Simplify => "Simpler",
+            Self::Code => "Code",
             Self::Custom => "Custom",
         }
     }
@@ -62,6 +66,7 @@ impl Mode {
             Self::Professional => "Polishing",
             Self::Expand => "Expanding",
             Self::Simplify => "Simplifying",
+            Self::Code => "Compiling",
             Self::Custom => "Rewording",
         }
     }
@@ -76,6 +81,7 @@ impl Mode {
             Self::Professional => "professional",
             Self::Expand => "expand",
             Self::Simplify => "simplify",
+            Self::Code => "code",
             Self::Custom => "custom",
         }
     }

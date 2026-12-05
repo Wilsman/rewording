@@ -98,6 +98,9 @@ fn instruction(mode: Mode, custom_prompt: &str) -> &str {
         Mode::Simplify => {
             "Rewrite the text in plain language: everyday words and short sentences that anyone can follow, keeping the meaning and every fact."
         }
+        Mode::Code => {
+            "Turn the text into a short, playful code snippet in Python or JavaScript style that says the same thing, for example \"we ship Friday if the tests pass\" becomes `if tests.passed: ship(day=\"Friday\")`. Use names taken from the text, keep every number and fact, and keep it to one to five lines. Return only the code: no code fences, no explanation."
+        }
         Mode::Custom => custom_prompt.trim(),
     }
 }
@@ -129,6 +132,10 @@ fn format_rule(format: OutputFormat) -> &'static str {
 
 fn rewrite_prompt(request: &RewriteRequest<'_>) -> String {
     let mut parts = vec![instruction(request.mode, request.custom_prompt)];
+    // The venue, keep and formatting rules are about prose, so a snippet skips them.
+    if request.mode == Mode::Code {
+        return format!("{}\n\n<text>\n{}\n</text>", parts.join("\n"), request.text);
+    }
     if request.mode == Mode::Rewrite {
         parts.push(STRUCTURE_RULE);
     }
@@ -191,7 +198,9 @@ pub fn rewrite(request: &RewriteRequest<'_>) -> Result<String, String> {
             complete(request.api_key, request.model, &body)?
         }
     };
-    let mut text = clean_output(&raw, request.format);
+    // Plain-text cleanup drops ** and __, which code needs (2 ** 8, __init__).
+    let format = if request.mode == Mode::Code { OutputFormat::Markdown } else { request.format };
+    let mut text = clean_output(&raw, format);
     // Models love a trailing newline; editors then gain an empty line.
     if !request.text.ends_with('\n') {
         text = text.trim_end().to_owned();

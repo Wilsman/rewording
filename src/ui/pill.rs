@@ -12,7 +12,7 @@ use crate::engine::{Choice, Job};
 use crate::models::Mode;
 
 /// The overlay's size in points; the pill itself is as wide as its content.
-pub const SIZE: (f32, f32) = (760.0, 64.0);
+pub const SIZE: (f32, f32) = (830.0, 64.0);
 /// Room around the pill for its shadow.
 pub const INSET: f32 = 10.0;
 const PILL_H: f32 = 38.0;
