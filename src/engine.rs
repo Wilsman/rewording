@@ -597,6 +597,10 @@ fn same_text(a: &str, b: &str) -> bool {
 /// the text moved; the replacement is then left on the clipboard.
 fn replace_pasted(target: Option<&str>, pasted: &str, replacement: &str, restore: bool) -> Result<bool, String> {
     if target.is_some() && !automation::is_foreground_window(target) {
+        eprintln!(
+            "rewording: swap skipped: wanted window {target:?} in front, found {:?}",
+            automation::capture_foreground_window_handle()
+        );
         automation::write_clipboard_text(replacement)?;
         return Ok(false);
     }
