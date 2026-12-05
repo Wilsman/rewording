@@ -105,7 +105,8 @@ if ($Local) {
     git push origin HEAD
     if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
     $commit = (git rev-parse HEAD).Trim()
-    $notes = if ($NotesFile) { @('--notes-file', $NotesFile) } else { @('--generate-notes') }
+    # @() keeps one flag an array; a bare string would splat as single characters.
+    $notes = @(if ($NotesFile) { '--notes-file', $NotesFile } else { '--generate-notes' })
     # A draft first, so the updater never sees the release without its zip.
     gh release create $tag $zip $setup --draft --title "Rewording $tag" --target $commit @notes
     if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
