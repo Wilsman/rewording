@@ -305,7 +305,8 @@ fn footer(k: &Kit) -> El {
         ),
         _ => None,
     };
-    let mut line = row()
+    let mut line = col()
+        .w_full()
         .px(6.0)
         .py(2.0)
         .radius(k.radius.sm)

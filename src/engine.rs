@@ -607,6 +607,15 @@ fn replace_pasted(target: Option<&str>, pasted: &str, replacement: &str, restore
         thread::sleep(Duration::from_millis(40));
         let selected = copy_selection(target).unwrap_or_default();
         if !same_text(&selected, pasted) {
+            // Counts only in release; debug builds also show where they differ.
+            eprintln!(
+                "rewording: swap reselect mismatch: wanted {} chars ({} steps), got {} chars",
+                pasted.chars().count(),
+                automation::caret_steps(pasted),
+                selected.chars().count()
+            );
+            #[cfg(debug_assertions)]
+            eprintln!("rewording:   wanted {pasted:?}\nrewording:   got    {selected:?}");
             automation::collapse_selection_right()?;
             automation::write_clipboard_text(replacement)?;
             return Ok(false);
