@@ -5,6 +5,12 @@
 #   .\scripts\release.ps1            # build, test and check both into dist\
 #   .\scripts\release.ps1 -Publish   # tag HEAD with Cargo.toml's version and push it
 #   .\scripts\release.ps1 -Publish -NotesFile notes.md   # with written release notes
+#   .\scripts\release.ps1 -Local     # build here, then upload and publish without waiting for GitHub
+#   .\scripts\release.ps1 -Local -NotesFile notes.md
+#
+# -Local pushes HEAD, uploads both files to a draft release and publishes it,
+# which creates the tag. The Release workflow still starts for that tag but
+# stops once it sees the release already has its zip.
 #
 # The installer needs Inno Setup 6 (winget install JRSoftware.InnoSetup).
 # The Release workflow (.github/workflows/release.yml) runs this script
@@ -12,16 +18,24 @@
 # latest non-draft, non-prerelease release, reads the zip's SHA-256 from
 # GitHub's asset digest, and installs its rewording.exe, so the zip's name and
 # layout must stay as they are.
-param([switch]$Publish, [string]$NotesFile)
+param([switch]$Publish, [switch]$Local, [string]$NotesFile)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $tag = "v$version"
 
-if ($Publish) {
+if ($Publish -and $Local) { throw 'Use -Publish or -Local, not both.' }
+if ($Publish -or $Local) {
     if (git status --porcelain) { throw 'Commit your changes first: the release is tagged at HEAD.' }
     if (git tag --list $tag) { throw "$tag already exists. Bump the version in Cargo.toml." }
+    gh release view $tag *> $null
+    if ($LASTEXITCODE -eq 0) { throw "GitHub already has a release for $tag. Bump the version in Cargo.toml." }
+    # Checked before the long build, so a missing file doesn't waste it.
+    if ($NotesFile -and -not (Test-Path $NotesFile)) { throw "No notes file at $NotesFile" }
+}
+
+if ($Publish) {
     if ($NotesFile) {
         # A draft with the notes; the workflow adds the zip and publishes it.
         gh release create $tag --draft --title "Rewording $tag" --notes-file $NotesFile
@@ -85,4 +99,20 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
 $setup = Join-Path $PWD 'dist\rewording-setup-x64.exe'
 Assert-NothingPersonal $setup
 "Built dist\rewording-setup-x64.exe ($([math]::Round((Get-Item $setup).Length / 1MB, 1)) MB)"
+
+if ($Local) {
+    # The release points at HEAD's commit, so GitHub needs it first.
+    git push origin HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
+    $commit = (git rev-parse HEAD).Trim()
+    $notes = if ($NotesFile) { @('--notes-file', $NotesFile) } else { @('--generate-notes') }
+    # A draft first, so the updater never sees the release without its zip.
+    gh release create $tag $zip $setup --draft --title "Rewording $tag" --target $commit @notes
+    if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+    # Publishing creates the tag on GitHub; the workflow it starts sees the zip and stops.
+    gh release edit $tag --draft=false
+    if ($LASTEXITCODE -ne 0) { throw "gh release edit failed; $tag is still a draft with both files" }
+    git fetch --quiet origin tag $tag
+    "Published $tag from this build."
+}
 exit 0

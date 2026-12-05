@@ -159,6 +159,13 @@ sees a release without its zip. With `-NotesFile` the draft carries your notes;
 without it GitHub writes them. To build a tag again, run the workflow from the
 Actions tab with that tag.
 
+To skip the wait for GitHub's build, use `.\scripts\release.ps1 -Local`
+(with `-NotesFile` if you like). It does the same build and checks here,
+pushes HEAD, uploads both files to a draft release and publishes it. That
+creates the tag, and the Release workflow it starts sees the zip is already
+there and stops. The first local build compiles llama.cpp into
+`target\dist`; later ones reuse it.
+
 `.\scripts\release.ps1` without `-Publish` does the same build and checks
 locally. It needs [Inno Setup 6](https://jrsoftware.org/isdl.php), or
 `$env:ISCC` pointing at `ISCC.exe`.

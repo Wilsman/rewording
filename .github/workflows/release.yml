@@ -23,7 +23,30 @@ concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # release.ps1 -Local builds on the developer's PC and publishes the release
+  # itself, which pushes the tag; there's nothing left to build then. A run
+  # started by hand always builds.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.zip.outputs.released }}
+    steps:
+      - id: zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          names=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          if grep -qx 'rewording-windows-x64.zip' <<< "$names"; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+            echo "$TAG already has its zip (built locally), so there's nothing to build."
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
+
   windows:
+    needs: check
+    if: github.event_name != 'push' || needs.check.outputs.released != 'true'
     runs-on: windows-latest
     timeout-minutes: 120
     env:
