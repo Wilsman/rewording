@@ -592,14 +592,29 @@ fn same_text(a: &str, b: &str) -> bool {
     squash(a) == squash(b)
 }
 
+/// In the playground the text box is Rewording's own window, and clicking the
+/// pill can bring another of its windows to the front. Brings the text box's
+/// window back in that case only; a different app in front still means the
+/// user moved on.
+fn refocus_own(target: Option<&str>) -> bool {
+    let front = automation::capture_foreground_window_handle();
+    if !automation::is_own_window(target) || !automation::is_own_window(front.as_deref()) {
+        return false;
+    }
+    let back = automation::focus_window(target);
+    eprintln!("rewording: swap: brought the playground back from window {front:?}: {back}");
+    back
+}
+
 /// Reselects `pasted` (the caret sits at its end), checks the selection really
 /// is that text, and only then pastes `replacement` over it. Returns false when
 /// the text moved; the replacement is then left on the clipboard.
 fn replace_pasted(target: Option<&str>, pasted: &str, replacement: &str, restore: bool) -> Result<bool, String> {
-    if target.is_some() && !automation::is_foreground_window(target) {
+    if target.is_some() && !automation::is_foreground_window(target) && !refocus_own(target) {
+        let front = automation::capture_foreground_window_handle();
         eprintln!(
-            "rewording: swap skipped: wanted window {target:?} in front, found {:?}",
-            automation::capture_foreground_window_handle()
+            "rewording: swap skipped: wanted window {target:?} in front, found {front:?} (ours: {})",
+            automation::is_own_window(front.as_deref())
         );
         automation::write_clipboard_text(replacement)?;
         return Ok(false);
