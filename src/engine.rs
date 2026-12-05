@@ -604,8 +604,16 @@ fn replace_pasted(target: Option<&str>, pasted: &str, replacement: &str, restore
     SENDING.store(true, Ordering::Release);
     let outcome = (|| {
         automation::select_left(automation::caret_steps(pasted))?;
-        thread::sleep(Duration::from_millis(40));
-        let selected = copy_selection(target).unwrap_or_default();
+        // The window can still be working through the Shift+Left presses, so
+        // copy again with longer waits until the selection settles (~0.7 s at most).
+        let mut selected = String::new();
+        for wait in [40, 60, 80, 120, 160, 240] {
+            thread::sleep(Duration::from_millis(wait));
+            selected = copy_selection(target).unwrap_or_default();
+            if same_text(&selected, pasted) {
+                break;
+            }
+        }
         if !same_text(&selected, pasted) {
             // Counts only in release; debug builds also show where they differ.
             eprintln!(
