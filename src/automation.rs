@@ -570,18 +570,28 @@ const MODIFIER_KEYS: [VIRTUAL_KEY; 11] = [
 ];
 const MOUSE_KEYS: [VIRTUAL_KEY; 5] = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2];
 
-/// Polls the keyboard and mouse. Modifier keys alone do not count as typing.
-pub fn current_user_activity() -> UserActivity {
+fn typing_keys() -> impl Iterator<Item = VIRTUAL_KEY> {
+    (0x08u16..=0xFE)
+        .map(VIRTUAL_KEY)
+        .filter(|key| !MODIFIER_KEYS.contains(key) && !MOUSE_KEYS.contains(key))
+}
+
+/// The non-modifier keys held down right now, as virtual-key codes.
+pub fn held_keys() -> Vec<u16> {
+    typing_keys().filter(|key| key_is_down(*key)).map(|key| key.0).collect()
+}
+
+/// Polls the keyboard and mouse. Modifier keys alone do not count as typing,
+/// and neither do the keys in `ignored` (ones already held before a popup
+/// showed, such as a key another app left stuck down).
+pub fn current_user_activity(ignored: &[u16]) -> UserActivity {
     if MOUSE_KEYS.into_iter().any(key_is_down) {
         return capture_cursor_position().map_or(UserActivity::None, UserActivity::MouseDown);
     }
     if key_is_down(VK_ESCAPE) {
         return UserActivity::Escape;
     }
-    let typing = (0x08u16..=0xFE)
-        .map(VIRTUAL_KEY)
-        .filter(|key| !MODIFIER_KEYS.contains(key) && !MOUSE_KEYS.contains(key))
-        .any(key_is_down);
+    let typing = typing_keys().filter(|key| !ignored.contains(&key.0)).any(key_is_down);
     if typing {
         UserActivity::Typing
     } else {

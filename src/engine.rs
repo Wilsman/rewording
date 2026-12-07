@@ -666,22 +666,28 @@ fn replace_pasted(target: Option<&str>, pasted: &str, replacement: &str, restore
 fn watch(shared: Shared, popups: Arc<Mutex<Popups>>) {
     let jobs = shared.jobs;
     let mut quiet_until = Instant::now();
+    // Keys already down before a popup showed don't count as typing until
+    // they're let go, so a key another app left stuck down can't close it.
+    let mut held_before: Vec<u16> = Vec::new();
     loop {
         let (pill, bubble) = {
             let shown = popups.lock().unwrap();
             (shown.pill, shown.bubble)
         };
         if pill.is_none() && bubble.is_none() {
+            held_before = automation::held_keys();
             thread::sleep(Duration::from_millis(80));
             continue;
         }
         thread::sleep(Duration::from_millis(20));
+        let held_now = automation::held_keys();
+        held_before.retain(|key| held_now.contains(key));
         if SENDING.load(Ordering::Acquire) {
             quiet_until = Instant::now() + Duration::from_millis(250);
             continue;
         }
         if BUSY.load(Ordering::Acquire) {
-            if automation::current_user_activity() == UserActivity::Escape && !CANCELLED.swap(true, Ordering::AcqRel) {
+            if automation::current_user_activity(&held_before) == UserActivity::Escape && !CANCELLED.swap(true, Ordering::AcqRel) {
                 // A local model stops; an online request's answer is dropped.
                 popups.lock().unwrap().pill = None;
                 shared.pill.hide();
@@ -692,7 +698,7 @@ fn watch(shared: Shared, popups: Arc<Mutex<Popups>>) {
         if Instant::now() < quiet_until {
             continue;
         }
-        let activity = automation::current_user_activity();
+        let activity = automation::current_user_activity(&held_before);
         let foreground = automation::capture_foreground_window_handle();
         let foreground_value = handle_value(&foreground);
         let own_foreground = automation::is_own_window(foreground.as_deref());
@@ -700,16 +706,31 @@ fn watch(shared: Shared, popups: Arc<Mutex<Popups>>) {
         let dismiss = |popup: Option<(Shown, Option<isize>)>, typing_counts: bool| -> bool {
             let Some((shown, target)) = popup else { return false };
             let over = pointer.is_some_and(|p| shown.rect.contains(p));
+            let age = shown.since.elapsed().as_millis();
             match activity {
-                UserActivity::Escape => return true,
-                UserActivity::MouseDown(point) if !shown.rect.contains(point) => return true,
-                UserActivity::Typing if typing_counts => return true,
+                UserActivity::Escape => {
+                    eprintln!("rewording: dismiss after {age} ms: escape");
+                    return true;
+                }
+                UserActivity::MouseDown(point) if !shown.rect.contains(point) => {
+                    eprintln!("rewording: dismiss after {age} ms: click outside at {point:?}");
+                    return true;
+                }
+                UserActivity::Typing if typing_counts => {
+                    eprintln!("rewording: dismiss after {age} ms: typing");
+                    return true;
+                }
                 _ => {}
             }
             if target.is_some() && foreground_value != target && !own_foreground {
+                eprintln!("rewording: dismiss after {age} ms: foreground {foreground_value:?} is not target {target:?}");
                 return true;
             }
-            shown.idle.is_some_and(|idle| !over && shown.since.elapsed() > idle)
+            let idle = shown.idle.is_some_and(|idle| !over && shown.since.elapsed() > idle);
+            if idle {
+                eprintln!("rewording: dismiss after {age} ms: idle");
+            }
+            idle
         };
         if dismiss(pill, true) {
             popups.lock().unwrap().pill = None;
