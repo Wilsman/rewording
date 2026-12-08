@@ -1,19 +1,28 @@
 //! The bubble that explains highlighted text outside text boxes: a summary,
 //! an answer, a definition, an explanation or a translation, streamed in as
-//! the model writes it. Like the pill, it never takes focus.
+//! the model writes it. From there it can draft a reply to the text, in a
+//! choice of styles, and reroll it. Like the pill, it never takes focus.
 
 use std::sync::mpsc::Sender;
 
-use rune::{Anim, Cx, El, ScrollSpec, col, el, row, spacer, text};
+use rune::{Anim, Cursor, Cx, El, Icon, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Spinner};
 
-use crate::ai::Insight;
+use crate::ai::{Insight, ReplyStyle};
 use crate::engine::Job;
 
 /// The overlay's size in points; the card grows to its content inside it.
 pub const SIZE: (f32, f32) = (440.0, 420.0);
 pub const INSET: f32 = 10.0;
 const BODY_MAX_H: f32 = 300.0;
+/// How far the dice tips each way while a reply is drafting, in radians.
+const SHAKE: f32 = 0.35;
+
+static DICE: Icon = Icon {
+    name: "rewording-dice",
+    view: 16.0,
+    body: r#"<rect x="2.5" y="2.5" width="11" height="11" rx="2.5" stroke="currentColor" fill="none"/><circle cx="5.6" cy="5.6" r="1.1" fill="currentColor"/><circle cx="8" cy="8" r="1.1" fill="currentColor"/><circle cx="10.4" cy="10.4" r="1.1" fill="currentColor"/>"#,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
@@ -31,6 +40,12 @@ pub struct Bubble {
     pub copied: bool,
     /// Only text captured from a window can be reworded in place.
     pub can_reword: bool,
+    /// The explanation, kept while a suggested reply shows, to go back to.
+    pub summary: Option<(Option<Insight>, String)>,
+    /// The last reply style picked; it sticks for later bubbles.
+    pub style: ReplyStyle,
+    /// While a reply drafts, which way the dice tips; the engine flips it.
+    pub shake: Option<bool>,
     pub jobs: Option<Sender<Job>>,
 }
 
@@ -43,6 +58,9 @@ impl Bubble {
             above: false,
             copied: false,
             can_reword: true,
+            summary: None,
+            style: ReplyStyle::default(),
+            shake: None,
             jobs,
         }
     }
@@ -52,10 +70,49 @@ impl Bubble {
             let _ = jobs.send(job);
         }
     }
+
+    fn replying(&self) -> bool {
+        self.insight == Some(Insight::Reply)
+    }
+
+    fn draft_reply(&mut self, style: ReplyStyle, avoid: Option<String>) {
+        if !self.replying() {
+            self.summary = Some((self.insight, self.text.clone()));
+        }
+        self.style = style;
+        self.send(Job::ReplyFromBubble { style, avoid });
+    }
+
+    /// A new reply in `style`; the style already showing rolls a different one.
+    fn pick_style(&mut self, style: ReplyStyle) {
+        let avoid = (style == self.style && matches!(self.status, Status::Done)).then(|| self.text.clone());
+        self.draft_reply(style, avoid);
+    }
+
+    fn back_to_summary(&mut self) {
+        if let Some((insight, text)) = self.summary.take() {
+            self.send(Job::StopBubbleStream);
+            self.insight = insight;
+            self.text = text;
+            self.status = Status::Done;
+            self.copied = false;
+        }
+    }
+}
+
+fn small_button(k: &Kit, label: &'static str, help: &'static str, key: &'static str, press: fn(&mut Bubble)) -> El {
+    Button::new(label)
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .help(help)
+        .on_press(press)
+        .build(k)
+        .key(key)
 }
 
 fn header(s: &Bubble, k: &Kit) -> El {
     let title = match (&s.status, s.insight) {
+        (Status::Failed(_), Some(Insight::Reply)) => "Couldn't draft a reply",
         (Status::Failed(_), _) => "Couldn't explain that",
         (_, Some(insight)) => insight.label(),
         _ => "Reading",
@@ -68,22 +125,39 @@ fn header(s: &Bubble, k: &Kit) -> El {
         .center_y()
         .child(text(title).font(k.ty.small_medium).color(k.c.text_weak))
         .child(spacer());
-    if matches!(s.status, Status::Done) {
+    let done = matches!(s.status, Status::Done);
+    if s.replying() {
+        let back = s.summary.as_ref().and_then(|(insight, _)| *insight).unwrap_or(Insight::Summary).label();
+        bar = bar.child(
+            Button::new(back)
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .help("Back to what the text says")
+                .on_press(Bubble::back_to_summary)
+                .build(k)
+                .key("back"),
+        );
+        bar = bar.child(dice(s, k));
+    }
+    if done {
         let copy = if s.copied { "Copied" } else { "Copy" };
+        bar = bar.child(
+            Button::new(copy)
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .icon(if s.copied { k.glyph.check_small } else { k.glyph.copy })
+                .on_press(|s: &mut Bubble| {
+                    if crate::automation::write_clipboard_text(&s.text).is_ok() {
+                        s.copied = true;
+                    }
+                })
+                .build(k)
+                .key("copy"),
+        );
+    }
+    if done && !s.replying() {
         bar = bar
-            .child(
-                Button::new(copy)
-                    .variant(ButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
-                    .icon(if s.copied { k.glyph.check_small } else { k.glyph.copy })
-                    .on_press(|s: &mut Bubble| {
-                        if crate::automation::write_clipboard_text(&s.text).is_ok() {
-                            s.copied = true;
-                        }
-                    })
-                    .build(k)
-                    .key("copy"),
-            )
+            .child(small_button(k, "Reply", "Suggest a reply to the highlighted message", "reply", |s| s.draft_reply(s.style, None)))
             .child(
                 Button::new("Reword")
                     .variant(ButtonVariant::GhostMuted)
@@ -106,13 +180,63 @@ fn header(s: &Bubble, k: &Kit) -> El {
     )
 }
 
+/// Rolls a different reply; it shakes while one is drafting.
+fn dice(s: &Bubble, k: &Kit) -> El {
+    let tilt = match s.shake {
+        Some(true) => SHAKE,
+        Some(false) => -SHAKE,
+        None => 0.0,
+    };
+    row()
+        .key("reroll")
+        .role("button")
+        .label("Reroll")
+        .help("Suggest a different reply")
+        .focusable(false)
+        .size(28.0, 28.0)
+        .center()
+        .radius(k.radius.md)
+        .hover(k.c.hover)
+        .cursor(Cursor::Pointer)
+        .child(icon(&DICE, 16.0).color(k.c.text_weak).rotate(tilt).rotate_motion(Anim::INSTANT))
+        .on_press(|s: &mut Bubble| s.pick_style(s.style))
+}
+
+/// The reply styles, as a strip of chips like the pill's.
+fn styles(s: &Bubble, k: &Kit) -> El {
+    let mut strip = row().key("styles").gap(2.0).px(8.0).pb(4.0).center_y();
+    for style in ReplyStyle::ALL {
+        let current = style == s.style;
+        let mut chip = row()
+            .key(format!("style-{}", style.label()))
+            .role("button")
+            .label(style.label())
+            .focusable(false)
+            .h(24.0)
+            .px(8.0)
+            .center_y()
+            .radius(k.radius.md)
+            .cursor(Cursor::Pointer);
+        chip = if current { chip.fill(k.c.surface_raised_hover).checked(true) } else { chip.hover(k.c.hover) };
+        strip = strip.child(
+            chip.child(text(style.label()).font(k.ty.small_medium).color(if current { k.c.text_strong } else { k.c.text_weak }))
+                .on_press(move |s: &mut Bubble| s.pick_style(style)),
+        );
+    }
+    strip
+}
+
 fn content(s: &Bubble, k: &Kit) -> El {
     match &s.status {
         Status::Reading { chars } => row()
             .gap(10.0)
             .center_y()
             .child(Spinner::new().size(14.0).build(k))
-            .child(text(reading_label(*chars)).font(k.ty.ui).color(k.c.text_weak)),
+            .child(
+                text(if s.insight == Some(Insight::Reply) { "Drafting a reply…".into() } else { reading_label(*chars) })
+                    .font(k.ty.ui)
+                    .color(k.c.text_weak),
+            ),
         Status::Failed(message) => text(message.clone()).font(k.ty.ui).color(k.c.danger.fg).wrap(),
         Status::Streaming | Status::Done => {
             let mut lines = col().gap(6.0).w_full();
@@ -190,6 +314,10 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
         .pt(2.0)
         .scroll(ScrollSpec { stick_bottom: matches!(s.status, Status::Streaming) })
         .child(content(s, k));
+    let mut top = col().w_full().child(header(s, k));
+    if s.replying() {
+        top = top.child(styles(s, k));
+    }
     let card = k.elevate(
         col()
             .key("card")
@@ -200,7 +328,7 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
             .fill(k.c.bg_base)
             .border(1.0, k.c.border_weak)
             .animate_layout()
-            .child(header(s, k))
+            .child(top)
             .child(body),
         &k.elevation.overlay,
     );
