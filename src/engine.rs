@@ -45,6 +45,11 @@ pub enum Job {
     Hotkey { target: Option<String>, practice: Option<Practice> },
     Swap(Choice),
     RewordFromBubble,
+    /// Swap the bubble's explanation for a suggested reply to the same text.
+    /// `avoid` is the suggestion being rerolled.
+    ReplyFromBubble { style: ai::ReplyStyle, avoid: Option<String> },
+    /// Back from a suggested reply to the explanation; stops a reply mid-stream.
+    StopBubbleStream,
     DismissBubble,
     DismissPill,
 }
@@ -162,6 +167,22 @@ impl Worker {
                     self.reword(target, text, None, snapshot, false);
                     BUSY.store(false, Ordering::Release);
                 }
+            }
+            Job::ReplyFromBubble { style, avoid } => {
+                if let Some((_, text)) = self.bubble_source.clone() {
+                    let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+                    let chars = text.chars().count();
+                    self.shared.bubble.update(move |b, _| {
+                        b.status = bubble::Status::Reading { chars };
+                        b.insight = Some(ai::Insight::Reply);
+                        b.text.clear();
+                        b.copied = false;
+                    });
+                    self.stream_bubble(generation, text, Some((style, avoid)), false);
+                }
+            }
+            Job::StopBubbleStream => {
+                self.generation.fetch_add(1, Ordering::AcqRel);
             }
             Job::DismissBubble => self.hide_bubble(),
             Job::DismissPill => self.hide_pill(),
@@ -415,7 +436,6 @@ impl Worker {
     // -- explaining --------------------------------------------------------
 
     fn explain(&mut self, target: Option<String>, text: String, anchor: Option<ScreenPoint>, top: Option<ScreenPoint>, practice: bool) {
-        let settings = settings(&self.shared);
         let anchor = anchor.or_else(automation::cursor_position).unwrap_or(ScreenPoint { x: 200, y: 200 });
         let at = screen::place(top, anchor, bubble::SIZE, 2.0, false);
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -430,21 +450,33 @@ impl Worker {
             b.above = above;
             b.copied = false;
             b.can_reword = can_reword;
+            b.summary = None;
         });
         place(&self.shared.bubble, at, bubble::SIZE, bubble::INSET);
         self.shared.bubble.show();
         self.popups.lock().unwrap().bubble = Some((Shown { rect: at.px, since: Instant::now(), idle: None }, handle_value(&target)));
         self.bubble_source = Some((target, text.clone()));
+        self.stream_bubble(generation, text, None, practice);
+    }
 
+    /// Streams an explanation of `text`, or with `reply` a suggested reply to
+    /// it in that style, into the bubble until a newer `generation` takes over.
+    fn stream_bubble(&self, generation: u64, text: String, reply: Option<(ai::ReplyStyle, Option<String>)>, practice: bool) {
+        let settings = settings(&self.shared);
         let overlay = self.shared.bubble.clone();
         let live = self.generation.clone();
         let shared = self.shared.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        if reply.is_some() {
+            shake_dice(self.shared.bubble.clone(), self.generation.clone(), generation, finished.clone());
+        }
         thread::spawn(move || {
             let current = |live: &AtomicU64| live.load(Ordering::Acquire) == generation;
+            let replying = reply.is_some();
             let mut last_push = Instant::now() - Duration::from_secs(1);
             let started = Instant::now();
             let mut first: Option<u128> = None;
-            let result = ai::explain(settings.engine, &settings.api_key, &settings.model, &text, |so_far| {
+            let on_text = |so_far: &str| {
                 first.get_or_insert_with(|| started.elapsed().as_millis());
                 // A dismissed or replaced bubble stops the model.
                 if !current(&live) {
@@ -455,25 +487,36 @@ impl Worker {
                     return true;
                 }
                 last_push = Instant::now();
-                let (insight, body) = ai::split_insight(so_far);
+                let (insight, body) = if replying { (Some(ai::Insight::Reply), so_far) } else { ai::split_insight(so_far) };
                 if insight.is_none() {
                     return true;
                 }
                 let body = ai::clean_output(body, OutputFormat::PlainText);
                 overlay.update(move |b, _| {
+                    // Gone back to the explanation while this reply streamed.
+                    if replying && b.insight != Some(ai::Insight::Reply) {
+                        return;
+                    }
                     b.insight = insight;
                     b.text = body;
                     b.status = bubble::Status::Streaming;
                 });
                 true
-            });
+            };
+            let result = if let Some((style, avoid)) = &reply {
+                ai::suggest_reply(settings.engine, &settings.api_key, &settings.model, &text, *style, avoid.as_deref(), on_text)
+            } else {
+                ai::explain(settings.engine, &settings.api_key, &settings.model, &text, on_text)
+            };
             eprintln!(
-                "rewording: explain via {} first text at {:?} ms, done in {} ms, ok: {}",
+                "rewording: {} via {} first text at {:?} ms, done in {} ms, ok: {}",
+                if replying { "reply" } else { "explain" },
                 engine_name(&settings),
                 first,
                 started.elapsed().as_millis(),
                 result.is_ok()
             );
+            finished.store(true, Ordering::Release);
             if let Err(error) = &result {
                 eprintln!("rewording: error: {error}");
             }
@@ -481,22 +524,50 @@ impl Worker {
                 return;
             }
             match result {
-                Ok(reply) => {
+                Ok(text) => {
                     if practice {
                         shared.practiced(Practice::Explain);
                     }
-                    let (insight, body) = ai::split_insight(&reply);
+                    let (insight, body) = if replying { (Some(ai::Insight::Reply), text.as_str()) } else { ai::split_insight(&text) };
                     let body = body.to_owned();
                     overlay.update(move |b, _| {
+                        if replying && b.insight != Some(ai::Insight::Reply) {
+                            return;
+                        }
                         b.insight = insight.or(Some(ai::Insight::Summary));
                         b.text = body;
                         b.status = bubble::Status::Done;
+                        b.shake = None;
                     });
                 }
-                Err(error) => overlay.update(move |b, _| b.status = bubble::Status::Failed(error)),
+                Err(error) => overlay.update(move |b, _| {
+                    if !replying || b.insight == Some(ai::Insight::Reply) {
+                        b.status = bubble::Status::Failed(error);
+                        b.shake = None;
+                    }
+                }),
             }
         });
     }
+}
+
+/// Rocks the bubble's dice until the reply for `generation` is finished or replaced.
+fn shake_dice(overlay: OverlayHandle<Bubble>, live: Arc<AtomicU64>, generation: u64, finished: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        let mut tip = true;
+        while live.load(Ordering::Acquire) == generation && !finished.load(Ordering::Acquire) {
+            overlay.update(move |b, _| b.shake = Some(tip));
+            tip = !tip;
+            thread::sleep(Duration::from_millis(90));
+        }
+        // A newer reply's own shaker takes over from here.
+        overlay.update(|b, _| {
+            let drafting = b.insight == Some(ai::Insight::Reply) && matches!(b.status, bubble::Status::Reading { .. } | bubble::Status::Streaming);
+            if !drafting {
+                b.shake = None;
+            }
+        });
+    });
 }
 
 fn engine_name(settings: &Settings) -> &str {

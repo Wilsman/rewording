@@ -36,6 +36,12 @@ const BUBBLE_SCENES: &[(&str, fn(&mut Bubble))] = &[
         b.insight = Some(Insight::Answer);
         b.text = "B. Canberra\nWhy: It was purpose-built as the capital in 1913 as a compromise between Sydney and Melbourne.".into();
     }),
+    ("reply", |b| {
+        b.status = Status::Done;
+        b.insight = Some(Insight::Reply);
+        b.summary = Some((Some(Insight::Summary), SUMMARY.into()));
+        b.text = "Thanks for the update. Glad the bike lanes got approved; I'll plan around the March start. Do you know yet which blocks lose parking first?".into();
+    }),
     ("error", |b| b.status = Status::Failed("Couldn't reach OpenRouter: connection timed out.".into())),
 ];
 
