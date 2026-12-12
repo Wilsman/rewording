@@ -41,6 +41,12 @@ const BUBBLE_SCENES: &[(&str, fn(&mut Bubble))] = &[
         b.insight = Some(Insight::Answer);
         b.text = "B. Canberra\nWhy: It was purpose-built as the capital in 1913 as a compromise between Sydney and Melbourne.".into();
     }),
+    ("answer-tip", |b| {
+        b.copied = true;
+        b.status = Status::Done;
+        b.insight = Some(Insight::Answer);
+        b.text = "That depends on which game it is.\nTip: Start with the faction whose early tasks unlock the gear you use most.".into();
+    }),
     ("reply", |b| {
         b.status = Status::Done;
         b.insight = Some(Insight::Reply);

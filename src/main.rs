@@ -155,12 +155,18 @@ fn bench(model: Option<String>) {
         };
         println!("{model} {:<6} {:>6} ms  {outcome}", if plain { "plain" } else { "hinted" }, started.elapsed().as_millis());
     }
+    // A question with a window title takes two requests: one finds it is a question.
+    ai::PLAIN_REQUESTS.store(false, std::sync::atomic::Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    let question = "rivermoth: how do you beat the first boss?";
+    let reply = ai::explain(Engine::OpenRouter, &saved.api_key, &model, question, Some("Elden Ring - Twitch"), |_| true);
+    println!("{model} question {:>6} ms  {}", started.elapsed().as_millis(), reply.unwrap_or_else(|error| format!("error: {error}")));
     let passage = "The Treaty of Westphalia, signed in 1648, ended the Thirty Years' War and established the principle of state sovereignty, which became a cornerstone of modern international law.";
     for plain in [false, true, false, true] {
         ai::PLAIN_REQUESTS.store(plain, std::sync::atomic::Ordering::Relaxed);
         let started = std::time::Instant::now();
         let mut first = None;
-        let result = ai::explain(Engine::OpenRouter, &saved.api_key, &model, passage, |_| {
+        let result = ai::explain(Engine::OpenRouter, &saved.api_key, &model, passage, None, |_| {
             first.get_or_insert_with(|| started.elapsed().as_millis());
             true
         });
@@ -218,11 +224,73 @@ fn local_bench() {
     for text in passages {
         let started = std::time::Instant::now();
         let mut first = None;
-        let reply = ai::explain(Engine::Local, "", "", text, |_| {
+        let reply = ai::explain(Engine::Local, "", "", text, None, |_| {
             first.get_or_insert_with(|| started.elapsed().as_millis());
             true
         });
         println!("--- explain first {:?} ms, done {} ms\n{}", first, started.elapsed().as_millis(), reply.unwrap_or_else(|e| e));
+    }
+    // Which kind of help chat questions get, next to messages that only look like them.
+    let kinds = [
+        ("Answer", "rivermoth: im totally new to this, is there one faction I should do contracts for first?"),
+        ("Answer", "whats the best starter pokemon in red and blue?"),
+        ("Answer", "Kova_99: does anyone know how to get rid of rust on a cast iron pan"),
+        ("Answer", "Is it worth learning Rust in 2026 if I already know Go?"),
+        ("Answer", "how many moons does mars have"),
+        ("Answer", "10:14 mossy: why do you need to let steak rest before cutting it?"),
+        ("Summary", "hey can you send me the Q3 deck before 4pm? also the door code changed to 4471, and dont forget to book the van for saturday"),
+        ("Summary", "What makes a city livable? For the council it came down to trees: 4,000 were planted along 60 streets last year, and summer temperatures on those streets fell by 2 degrees."),
+        ("Summary", "rivermoth: that last raid was brutal, we lost all three keys and had to run back from the dam"),
+        ("Summary", "The survey asked 1,200 residents whether they would pay more for night buses. 64% said yes, and the first routes start in May."),
+        ("Definition", "faction reputation"),
+        ("Summary", "Sam: did you get my email?"),
+        ("Answer", "are you free for a call at 3?"),
+        ("Answer", "mossy: what time are you live tomorrow?"),
+        ("Translation", "Können wir das Treffen auf Freitag verschieben?"),
+    ];
+    for (wanted, text) in kinds {
+        let reply = ai::explain(Engine::Local, "", "", text, None, |_| true).unwrap_or_else(|e| e);
+        let (kind, body) = ai::split_insight(&reply);
+        let got = kind.map_or("none", ai::Insight::label);
+        println!("--- kind {} wanted {wanted}, got {got}: {text}\n{body}", if got == wanted { "ok" } else { "WRONG" });
+    }
+    // The right option with its own letter, both found to be a question and asked for.
+    let quizzes = [
+        ("B", "Which planet is known as the Red Planet? A. Venus B. Mars C. Jupiter D. Saturn"),
+        ("B", "What year did the Berlin Wall fall? A) 1987 B) 1989 C) 1991"),
+        ("C", "What's the capital of Australia?\nA. Sydney\nB. Melbourne\nC. Canberra\nD. Perth"),
+        ("D", "Which gas do plants take in for photosynthesis? a) oxygen b) nitrogen c) helium d) carbon dioxide"),
+        ("A", "Who wrote Hamlet?\n(A) William Shakespeare\n(B) Charles Dickens\n(C) Jane Austen"),
+    ];
+    for (letter, text) in quizzes {
+        let found = ai::explain(Engine::Local, "", "", text, None, |_| true).unwrap_or_else(|e| e);
+        let asked = ai::answer(Engine::Local, "", "", text, Some("Quiz night - Twitch"), |_| true).unwrap_or_else(|e| e);
+        for reply in [ai::split_insight(&found).1, ai::answer_body(&asked)] {
+            let ok = reply.trim_start_matches('(').to_uppercase().starts_with(letter);
+            println!("--- quiz {} wanted {letter}: {}", if ok { "ok" } else { "WRONG" }, reply.replace('\n', " / "));
+        }
+    }
+    let questions = [
+        (kinds[0].1, None),
+        (kinds[0].1, Some("SomeStreamer - Twitch")),
+        (kinds[0].1, Some("ARC Raiders: new player guide - Twitch")),
+        (kinds[1].1, Some("r/pokemon")),
+        (kinds[2].1, None),
+        (kinds[3].1, Some("Elden Ring Wiki")),
+        (kinds[4].1, Some("SomeStreamer - Twitch")),
+        (kinds[6].1, None),
+        (kinds[8].1, Some("SomeStreamer - Twitch")),
+        (passages[2], None),
+        ("when do we get the new patch?", Some("Discord | #general")),
+        ("mossy: how do you beat the first boss?", Some("Elden Ring - Twitch")),
+        ("is it bad to leave a laptop plugged in all the time", Some("SomeStreamer - Twitch")),
+        ("what time are you live tomorrow?", Some("SomeStreamer - Twitch")),
+        ("are you free for a call at 3?", None),
+    ];
+    for (text, window) in questions {
+        let started = std::time::Instant::now();
+        let reply = ai::answer(Engine::Local, "", "", text, window, |_| true).unwrap_or_else(|e| e);
+        println!("--- answer {} ms, window {window:?}: {text}\n{reply}", started.elapsed().as_millis());
     }
     let meeting = "Notes from the launch sync. The beta has 412 users and crash-free sessions rose from 97.1% to 99.4% after the caching fix. Priya said the pricing page still shows the old $12 plan and will update it by Wednesday. Legal approved the new terms on Monday. Tom needs to email the 40 enterprise customers about the API rate limit, which drops from 1,000 to 600 requests a minute on 3 March. We agreed to skip the Android widget for this release because its OAuth token refresh is still flaky. Sam will book the retro once the launch date is confirmed.";
     let news = "The council approved the new bike lanes on Main Street on Tuesday by 7 votes to 2. The project costs $2.4M, paid for by the state transport grant, and parking drops from 120 to 86 spaces.";
@@ -246,9 +314,9 @@ fn local_bench() {
     let words_3000: String = (1..=200).map(section).collect();
     let words_12000: String = (1..=800).map(section).collect();
     let started = std::time::Instant::now();
-    report("explain ~3,000 words", started, ai::explain(Engine::Local, "", "", &words_3000, |_| true));
+    report("explain ~3,000 words", started, ai::explain(Engine::Local, "", "", &words_3000, None, |_| true));
     let started = std::time::Instant::now();
-    report("explain over 8,192 tokens (cut)", started, ai::explain(Engine::Local, "", "", &words_12000, |_| true));
+    report("explain over 8,192 tokens (cut)", started, ai::explain(Engine::Local, "", "", &words_12000, None, |_| true));
     fn long(mode: models::Mode, text: &str) -> ai::RewriteRequest<'_> {
         ai::RewriteRequest { engine: Engine::Local, api_key: "", model: "", mode, custom_prompt: "", text, format: models::OutputFormat::PlainText, venue: models::Venue::Unknown }
     }
@@ -260,7 +328,7 @@ fn local_bench() {
     // Stopping early: the bubble closing mid-reply.
     let started = std::time::Instant::now();
     let mut pieces = 0;
-    let _ = ai::explain(Engine::Local, "", "", passages[0], |_| {
+    let _ = ai::explain(Engine::Local, "", "", passages[0], None, |_| {
         pieces += 1;
         pieces < 3
     });

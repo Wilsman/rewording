@@ -1,12 +1,13 @@
 //! The bubble that explains highlighted text outside text boxes: a summary,
 //! an answer, a definition, an explanation or a translation, streamed in as
-//! the model writes it. A summary can be written again in another style, and
-//! any of them can draft a reply to the text, in a choice of styles, and reroll
-//! it. Like the pill, it never takes focus.
+//! the model writes it. A summary can be written again in another style or
+//! turned into an answer, an answer can be looked up on the web, and any of
+//! them can draft a reply to the text, in a choice of styles, and reroll it.
+//! Like the pill, it never takes focus.
 
 use std::sync::mpsc::Sender;
 
-use rune::{Anim, Cursor, Cx, El, Icon, ScrollSpec, col, el, icon, row, spacer, text};
+use rune::{Anim, Cursor, Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Spinner};
 
 use crate::ai::{Insight, ReplyStyle, SummaryStyle};
@@ -45,6 +46,10 @@ pub struct Bubble {
     pub summary: Option<(Option<Insight>, String)>,
     /// The style of the summary showing; each new bubble starts at Standard.
     pub summary_style: SummaryStyle,
+    /// What the model opened the bubble with, kept once a chip replaces it.
+    pub opened_with: Option<Insight>,
+    /// The highlighted text, for a web search.
+    pub source: String,
     /// The last reply style picked; it sticks for later bubbles.
     pub style: ReplyStyle,
     /// While a reply drafts, which way the dice tips; the engine flips it.
@@ -63,6 +68,8 @@ impl Bubble {
             can_reword: true,
             summary: None,
             summary_style: SummaryStyle::default(),
+            opened_with: None,
+            source: String::new(),
             style: ReplyStyle::default(),
             shake: None,
             jobs,
@@ -77,6 +84,10 @@ impl Bubble {
 
     fn replying(&self) -> bool {
         self.insight == Some(Insight::Reply)
+    }
+
+    fn answering(&self) -> bool {
+        self.insight == Some(Insight::Answer)
     }
 
     fn draft_reply(&mut self, style: ReplyStyle, avoid: Option<String>) {
@@ -96,11 +107,27 @@ impl Bubble {
     /// Writes the summary again in `style`. The style already showing does
     /// nothing, unless it failed and is being tried again.
     fn pick_summary(&mut self, style: SummaryStyle) {
-        if style == self.summary_style && !matches!(self.status, Status::Failed(_)) {
+        if style == self.summary_style && !self.answering() && !matches!(self.status, Status::Failed(_)) {
             return;
         }
+        let from_answer = self.keep_opening() == Some(Insight::Answer);
         self.summary_style = style;
-        self.send(Job::SummarizeFromBubble { style });
+        self.send(Job::SummarizeFromBubble { style, from_answer });
+    }
+
+    /// Answers the question in the text. Does nothing while an answer shows,
+    /// unless it failed and is being tried again.
+    fn pick_answer(&mut self) {
+        if self.answering() && !matches!(self.status, Status::Failed(_)) {
+            return;
+        }
+        self.keep_opening();
+        self.send(Job::AnswerFromBubble);
+    }
+
+    fn keep_opening(&mut self) -> Option<Insight> {
+        self.opened_with = self.opened_with.or(self.insight);
+        self.opened_with
     }
 
     fn back_to_summary(&mut self) {
@@ -127,7 +154,10 @@ fn small_button(k: &Kit, label: &'static str, help: &'static str, key: &'static 
 fn header(s: &Bubble, k: &Kit) -> El {
     let title = match (&s.status, s.insight) {
         (Status::Failed(_), Some(Insight::Reply)) => "Couldn't draft a reply",
+        (Status::Failed(_), Some(Insight::Answer)) => "Couldn't answer that",
         (Status::Failed(_), _) => "Couldn't explain that",
+        // It's from the model's memory, with nothing looked up.
+        (_, Some(Insight::Answer)) => "Answer \u{b7} unverified",
         (_, Some(insight)) => insight.label(),
         _ => "Reading",
     };
@@ -167,6 +197,21 @@ fn header(s: &Bubble, k: &Kit) -> El {
                 })
                 .build(k)
                 .key("copy"),
+        );
+    }
+    if done && s.answering() {
+        bar = bar.child(
+            Button::new("Search")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .help("Search for the question in your browser")
+                .on_press_tx(|s: &mut Bubble, tx: &mut Tx| {
+                    if let Err(error) = tx.open_url(&crate::ai::search_url(&s.source)) {
+                        eprintln!("rewording: web search: {error}");
+                    }
+                })
+                .build(k)
+                .key("search"),
         );
     }
     if done && !s.replying() {
@@ -243,10 +288,13 @@ fn reply_styles(s: &Bubble, k: &Kit) -> El {
 }
 
 fn summary_styles(s: &Bubble, k: &Kit) -> El {
-    strip("summary-styles").children(SummaryStyle::ALL.map(|style| {
-        chip(k, format!("summary-{}", style.label()), style.label(), style == s.summary_style)
-            .on_press(move |s: &mut Bubble| s.pick_summary(style))
-    }))
+    let answering = s.answering();
+    strip("summary-styles")
+        .children(SummaryStyle::ALL.map(|style| {
+            chip(k, format!("summary-{}", style.label()), style.label(), !answering && style == s.summary_style)
+                .on_press(move |s: &mut Bubble| s.pick_summary(style))
+        }))
+        .child(chip(k, "summary-Answer".into(), "Answer", answering).on_press(Bubble::pick_answer))
 }
 
 fn content(s: &Bubble, k: &Kit) -> El {
@@ -287,13 +335,16 @@ fn group_digits(n: usize) -> String {
     out
 }
 
-/// The reply's lines. A "Why:" or "Fix:" that a small model left mid-line
+/// Starts of lines that get a muted lead.
+const LEADS: [&str; 3] = ["Why:", "Fix:", "Tip:"];
+
+/// The reply's lines. A "Why:", "Fix:" or "Tip:" that a small model left mid-line
 /// starts its own line, so it gets its muted lead.
 fn reply_lines(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let mut rest = line;
-        while let Some(cut) = ["Why:", "Fix:"].iter().filter_map(|lead| rest.find(&format!(" {lead}"))).filter(|&i| i > 0).min() {
+        while let Some(cut) = LEADS.iter().filter_map(|lead| rest.find(&format!(" {lead}"))).filter(|&i| i > 0).min() {
             out.push(&rest[..cut]);
             rest = &rest[cut + 1..];
         }
@@ -302,7 +353,7 @@ fn reply_lines(text: &str) -> Vec<&str> {
     out
 }
 
-/// One line of the reply: bullets get a hanging dot, "Why:" and "Fix:" a muted lead.
+/// One line of the reply: bullets get a hanging dot, and [`LEADS`] a muted one.
 fn paragraph(k: &Kit, line: &str) -> El {
     let line = line.trim();
     if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("• ")) {
@@ -313,7 +364,7 @@ fn paragraph(k: &Kit, line: &str) -> El {
             .child(el().size(4.0, 4.0).mt(9.0).radius(2.0).fill(k.c.text_weak))
             .child(text(item.to_owned()).font(k.ty.ui).color(k.c.text_strong).wrap().selectable(true).grow(1.0));
     }
-    for lead in ["Why:", "Fix:"] {
+    for lead in LEADS {
         if let Some(rest) = line.strip_prefix(lead) {
             return row()
                 .gap(6.0)
@@ -341,8 +392,8 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
     match s.insight {
         Some(Insight::Reply) => top = top.child(reply_styles(s, k)),
         // Small models mix these up, so a wrong label mustn't hide the styles.
-        Some(Insight::Summary | Insight::Explanation | Insight::Translation) => top = top.child(summary_styles(s, k)),
-        Some(Insight::Answer | Insight::Definition) | None => {}
+        Some(Insight::Summary | Insight::Explanation | Insight::Translation | Insight::Answer) => top = top.child(summary_styles(s, k)),
+        Some(Insight::Definition) | None => {}
     }
     let card = k.elevate(
         col()
@@ -365,7 +416,7 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
 #[cfg(test)]
 mod tests {
     use super::{Bubble, Status, group_digits, reading_label};
-    use crate::ai::SummaryStyle;
+    use crate::ai::{Insight, SummaryStyle};
     use crate::engine::Job;
 
     #[test]
@@ -376,10 +427,32 @@ mod tests {
         bubble.pick_summary(SummaryStyle::Standard);
         assert!(sent.try_recv().is_err());
         bubble.pick_summary(SummaryStyle::Todos);
-        assert!(matches!(sent.try_recv(), Ok(Job::SummarizeFromBubble { style: SummaryStyle::Todos })));
+        assert!(matches!(sent.try_recv(), Ok(Job::SummarizeFromBubble { style: SummaryStyle::Todos, .. })));
         bubble.status = Status::Failed("offline".into());
         bubble.pick_summary(SummaryStyle::Todos);
-        assert!(matches!(sent.try_recv(), Ok(Job::SummarizeFromBubble { style: SummaryStyle::Todos })));
+        assert!(matches!(sent.try_recv(), Ok(Job::SummarizeFromBubble { style: SummaryStyle::Todos, .. })));
+    }
+
+    #[test]
+    fn standard_leads_back_from_an_answer() {
+        // Opened with a summary: Standard asks for the same again. Opened with an
+        // answer: that would only answer again, so it asks for a summary.
+        for (opened, summarized) in [(Insight::Summary, false), (Insight::Answer, true)] {
+            let (jobs, sent) = std::sync::mpsc::channel();
+            let mut bubble = Bubble::new(Some(jobs));
+            bubble.status = Status::Done;
+            bubble.insight = Some(opened);
+            bubble.pick_answer();
+            assert_eq!(matches!(sent.try_recv(), Ok(Job::AnswerFromBubble)), opened != Insight::Answer);
+            for _ in 0..2 {
+                bubble.insight = Some(Insight::Answer);
+                bubble.pick_summary(SummaryStyle::Standard);
+                assert!(matches!(sent.try_recv(), Ok(Job::SummarizeFromBubble { from_answer, .. }) if from_answer == summarized));
+                bubble.insight = Some(Insight::Summary);
+                bubble.pick_answer();
+                assert!(matches!(sent.try_recv(), Ok(Job::AnswerFromBubble)));
+            }
+        }
     }
 
     #[test]

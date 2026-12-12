@@ -11,7 +11,9 @@ Highlight text anywhere on Windows and press **Ctrl+Shift+Space**:
   of a term, an explanation of code or an error, or a translation. The reply
   streams in as it's written. Chips on a summary, explanation or
   translation write it again in another style: One line, Key points, Simple or
-  To-dos.
+  To-dos. The Answer chip answers a question the model took for ordinary text.
+  Answers come from the model's memory, so they're marked unverified, and
+  Search opens the question in your browser (a Google search).
 
 Esc, a click elsewhere, typing or switching windows closes the popups. Esc
 while it's working drops the result.
@@ -59,6 +61,10 @@ always followed the format (no preamble, a `[[Kind]]` tag on every
 explanation) and kept URLs and @mentions intact.
 
 OpenRouter is still there under Settings > Runs on, for bigger online models.
+To answer a question, the model also gets the title of the window it was asked
+in, as a hint at the game or product it's about. With OpenRouter that title
+leaves your PC along with the question, except in email apps and sites and
+when the title has an email address in it.
 
 ## Smarter and faster than the Tauri version
 
@@ -124,7 +130,7 @@ Developer tools:
 ```powershell
 cargo test
 # Render a view headless (scenes: pill working|ready|swapping|error,
-# bubble reading|summary|explanation|answer|reply|error,
+# bubble reading|summary|explanation|answer|answer-tip|reply|error,
 # settings default|downloading|missing|unloaded|failed|openrouter|update-ready|update-downloading)
 target\release\rewording.exe --preview pill -- --snap pill.png --scene ready --theme light
 # Time the on-device model on fixture rewrites and explanations

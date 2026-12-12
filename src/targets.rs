@@ -81,9 +81,28 @@ pub fn venue_for(exe: &str, title: &str) -> Venue {
     Venue::Unknown
 }
 
+/// The window title as a hint at what a question is about ("Elden Ring - Wiki"),
+/// without the browser's name. Email titles and any with an address in them are
+/// left out: with OpenRouter the hint leaves this PC.
+pub fn subject_hint(exe: &str, title: &str) -> Option<String> {
+    const MAX_CHARS: usize = 120;
+    if venue_for(exe, title) == Venue::Email || title.contains('@') {
+        return None;
+    }
+    let mut title = title.trim();
+    if BROWSERS.contains(&exe.to_ascii_lowercase().as_str())
+        && let Some(cut) = [" - ", " \u{2014} "].iter().filter_map(|dash| title.rfind(dash)).max()
+    {
+        title = title[..cut].trim();
+    }
+    // Quotes would end the title early in the prompt it goes into.
+    let hint: String = title.chars().filter(|c| !c.is_control() && *c != '"').take(MAX_CHARS).collect();
+    (!hint.trim().is_empty()).then_some(hint)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{output_format_for, venue_for};
+    use super::{output_format_for, subject_hint, venue_for};
     use crate::models::OutputFormat::{Markdown, PlainText};
     use crate::models::Venue;
 
@@ -104,6 +123,17 @@ mod tests {
     fn other_apps_get_plain_text() {
         assert_eq!(output_format_for("notepad.exe", "GitHub notes.txt"), PlainText);
         assert_eq!(output_format_for("", ""), PlainText);
+    }
+
+    #[test]
+    fn subject_hints_drop_the_browser_and_anything_private() {
+        assert_eq!(subject_hint("chrome.exe", "Elden Ring - Twitch - Google Chrome").as_deref(), Some("Elden Ring - Twitch"));
+        assert_eq!(subject_hint("firefox.exe", "Rust \u{2014} Mozilla Firefox").as_deref(), Some("Rust"));
+        assert_eq!(subject_hint("notepad.exe", "a - b").as_deref(), Some("a - b"));
+        assert_eq!(subject_hint("chrome.exe", "Inbox (3) - Gmail - Google Chrome"), None);
+        assert_eq!(subject_hint("acrobat.exe", "me@example.com.pdf"), None);
+        assert_eq!(subject_hint("x.exe", "the \"best\" one").as_deref(), Some("the best one"));
+        assert_eq!(subject_hint("", ""), None);
     }
 
     #[test]
