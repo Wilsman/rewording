@@ -220,6 +220,16 @@ fn local_bench() {
         });
         println!("--- explain first {:?} ms, done {} ms\n{}", first, started.elapsed().as_millis(), reply.unwrap_or_else(|e| e));
     }
+    let meeting = "Notes from the launch sync. The beta has 412 users and crash-free sessions rose from 97.1% to 99.4% after the caching fix. Priya said the pricing page still shows the old $12 plan and will update it by Wednesday. Legal approved the new terms on Monday. Tom needs to email the 40 enterprise customers about the API rate limit, which drops from 1,000 to 600 requests a minute on 3 March. We agreed to skip the Android widget for this release because its OAuth token refresh is still flaky. Sam will book the retro once the launch date is confirmed.";
+    let news = "The council approved the new bike lanes on Main Street on Tuesday by 7 votes to 2. The project costs $2.4M, paid for by the state transport grant, and parking drops from 120 to 86 spaces.";
+    let message = "hey can you send me the Q3 deck before 4pm? also the door code changed to 4471, and dont forget to book the van for saturday";
+    for text in [meeting, passages[1], news, message] {
+        for style in ai::SummaryStyle::ALL {
+            let started = std::time::Instant::now();
+            let reply = ai::summarize(Engine::Local, "", "", text, style, |_| true);
+            println!("--- summary {} {} ms\n{}", style.label(), started.elapsed().as_millis(), reply.unwrap_or_else(|e| e));
+        }
+    }
     // Long selections: a cut explanation is fine; a rewrite must fail, never paste part.
     let report = |name: &str, started: std::time::Instant, result: Result<String, String>| {
         let shown = match result {

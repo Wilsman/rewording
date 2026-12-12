@@ -45,6 +45,8 @@ pub enum Job {
     Hotkey { target: Option<String>, practice: Option<Practice> },
     Swap(Choice),
     RewordFromBubble,
+    /// Write the bubble's summary again in another style.
+    SummarizeFromBubble { style: ai::SummaryStyle },
     /// Swap the bubble's explanation for a suggested reply to the same text.
     /// `avoid` is the suggestion being rerolled.
     ReplyFromBubble { style: ai::ReplyStyle, avoid: Option<String> },
@@ -132,6 +134,36 @@ pub fn start(shared: Shared, jobs: Receiver<Job>) {
         .ok();
 }
 
+/// What the model is asked to write into the bubble.
+enum Ask {
+    /// The kind of help that fits, chosen by the model.
+    Explain,
+    /// A summary in a style picked from the bubble.
+    Summary(ai::SummaryStyle),
+    /// A suggested reply; `avoid` is the suggestion being rerolled.
+    Reply { style: ai::ReplyStyle, avoid: Option<String> },
+}
+
+impl Ask {
+    /// The kind of help and body in a (possibly partial) model reply.
+    fn read<'a>(&self, raw: &'a str) -> (Option<ai::Insight>, &'a str) {
+        match self {
+            Self::Explain => ai::split_insight(raw),
+            // No tag is asked for, but a small model may still write one.
+            Self::Summary(_) => (Some(ai::Insight::Summary), ai::split_insight(raw).1),
+            Self::Reply { .. } => (Some(ai::Insight::Reply), raw),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Explain => "explain",
+            Self::Summary(_) => "summary",
+            Self::Reply { .. } => "reply",
+        }
+    }
+}
+
 struct Worker {
     shared: Shared,
     popups: Arc<Mutex<Popups>>,
@@ -168,19 +200,8 @@ impl Worker {
                     BUSY.store(false, Ordering::Release);
                 }
             }
-            Job::ReplyFromBubble { style, avoid } => {
-                if let Some((_, text)) = self.bubble_source.clone() {
-                    let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-                    let chars = text.chars().count();
-                    self.shared.bubble.update(move |b, _| {
-                        b.status = bubble::Status::Reading { chars };
-                        b.insight = Some(ai::Insight::Reply);
-                        b.text.clear();
-                        b.copied = false;
-                    });
-                    self.stream_bubble(generation, text, Some((style, avoid)), false);
-                }
-            }
+            Job::SummarizeFromBubble { style } => self.ask_again(ai::Insight::Summary, Ask::Summary(style)),
+            Job::ReplyFromBubble { style, avoid } => self.ask_again(ai::Insight::Reply, Ask::Reply { style, avoid }),
             Job::StopBubbleStream => {
                 self.generation.fetch_add(1, Ordering::AcqRel);
             }
@@ -451,28 +472,43 @@ impl Worker {
             b.copied = false;
             b.can_reword = can_reword;
             b.summary = None;
+            b.summary_style = ai::SummaryStyle::default();
         });
         place(&self.shared.bubble, at, bubble::SIZE, bubble::INSET);
         self.shared.bubble.show();
         self.popups.lock().unwrap().bubble = Some((Shown { rect: at.px, since: Instant::now(), idle: None }, handle_value(&target)));
         self.bubble_source = Some((target, text.clone()));
-        self.stream_bubble(generation, text, None, practice);
+        self.stream_bubble(generation, text, Ask::Explain, practice);
     }
 
-    /// Streams an explanation of `text`, or with `reply` a suggested reply to
-    /// it in that style, into the bubble until a newer `generation` takes over.
-    fn stream_bubble(&self, generation: u64, text: String, reply: Option<(ai::ReplyStyle, Option<String>)>, practice: bool) {
+    /// Replaces what the bubble shows with the model's answer to `ask` about the same text.
+    fn ask_again(&self, insight: ai::Insight, ask: Ask) {
+        let Some((_, text)) = self.bubble_source.clone() else { return };
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let chars = text.chars().count();
+        self.shared.bubble.update(move |b, _| {
+            b.status = bubble::Status::Reading { chars };
+            b.insight = Some(insight);
+            b.text.clear();
+            b.copied = false;
+        });
+        self.stream_bubble(generation, text, ask, false);
+    }
+
+    /// Streams the model's answer to `ask` about `text` into the bubble until
+    /// a newer `generation` takes over.
+    fn stream_bubble(&self, generation: u64, text: String, ask: Ask, practice: bool) {
         let settings = settings(&self.shared);
         let overlay = self.shared.bubble.clone();
         let live = self.generation.clone();
         let shared = self.shared.clone();
         let finished = Arc::new(AtomicBool::new(false));
-        if reply.is_some() {
+        let replying = matches!(ask, Ask::Reply { .. });
+        if replying {
             shake_dice(self.shared.bubble.clone(), self.generation.clone(), generation, finished.clone());
         }
         thread::spawn(move || {
             let current = |live: &AtomicU64| live.load(Ordering::Acquire) == generation;
-            let replying = reply.is_some();
             let mut last_push = Instant::now() - Duration::from_secs(1);
             let started = Instant::now();
             let mut first: Option<u128> = None;
@@ -487,7 +523,7 @@ impl Worker {
                     return true;
                 }
                 last_push = Instant::now();
-                let (insight, body) = if replying { (Some(ai::Insight::Reply), so_far) } else { ai::split_insight(so_far) };
+                let (insight, body) = ask.read(so_far);
                 if insight.is_none() {
                     return true;
                 }
@@ -503,14 +539,16 @@ impl Worker {
                 });
                 true
             };
-            let result = if let Some((style, avoid)) = &reply {
-                ai::suggest_reply(settings.engine, &settings.api_key, &settings.model, &text, *style, avoid.as_deref(), on_text)
-            } else {
-                ai::explain(settings.engine, &settings.api_key, &settings.model, &text, on_text)
+            let result = match &ask {
+                Ask::Explain => ai::explain(settings.engine, &settings.api_key, &settings.model, &text, on_text),
+                Ask::Summary(style) => ai::summarize(settings.engine, &settings.api_key, &settings.model, &text, *style, on_text),
+                Ask::Reply { style, avoid } => {
+                    ai::suggest_reply(settings.engine, &settings.api_key, &settings.model, &text, *style, avoid.as_deref(), on_text)
+                }
             };
             eprintln!(
                 "rewording: {} via {} first text at {:?} ms, done in {} ms, ok: {}",
-                if replying { "reply" } else { "explain" },
+                ask.name(),
                 engine_name(&settings),
                 first,
                 started.elapsed().as_millis(),
@@ -528,7 +566,7 @@ impl Worker {
                     if practice {
                         shared.practiced(Practice::Explain);
                     }
-                    let (insight, body) = if replying { (Some(ai::Insight::Reply), text.as_str()) } else { ai::split_insight(&text) };
+                    let (insight, body) = ask.read(&text);
                     let body = body.to_owned();
                     overlay.update(move |b, _| {
                         if replying && b.insight != Some(ai::Insight::Reply) {

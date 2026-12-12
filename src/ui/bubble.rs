@@ -1,14 +1,15 @@
 //! The bubble that explains highlighted text outside text boxes: a summary,
 //! an answer, a definition, an explanation or a translation, streamed in as
-//! the model writes it. From there it can draft a reply to the text, in a
-//! choice of styles, and reroll it. Like the pill, it never takes focus.
+//! the model writes it. A summary can be written again in another style, and
+//! any of them can draft a reply to the text, in a choice of styles, and reroll
+//! it. Like the pill, it never takes focus.
 
 use std::sync::mpsc::Sender;
 
 use rune::{Anim, Cursor, Cx, El, Icon, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Spinner};
 
-use crate::ai::{Insight, ReplyStyle};
+use crate::ai::{Insight, ReplyStyle, SummaryStyle};
 use crate::engine::Job;
 
 /// The overlay's size in points; the card grows to its content inside it.
@@ -42,6 +43,8 @@ pub struct Bubble {
     pub can_reword: bool,
     /// The explanation, kept while a suggested reply shows, to go back to.
     pub summary: Option<(Option<Insight>, String)>,
+    /// The style of the summary showing; each new bubble starts at Standard.
+    pub summary_style: SummaryStyle,
     /// The last reply style picked; it sticks for later bubbles.
     pub style: ReplyStyle,
     /// While a reply drafts, which way the dice tips; the engine flips it.
@@ -59,6 +62,7 @@ impl Bubble {
             copied: false,
             can_reword: true,
             summary: None,
+            summary_style: SummaryStyle::default(),
             style: ReplyStyle::default(),
             shake: None,
             jobs,
@@ -87,6 +91,16 @@ impl Bubble {
     fn pick_style(&mut self, style: ReplyStyle) {
         let avoid = (style == self.style && matches!(self.status, Status::Done)).then(|| self.text.clone());
         self.draft_reply(style, avoid);
+    }
+
+    /// Writes the summary again in `style`. The style already showing does
+    /// nothing, unless it failed and is being tried again.
+    fn pick_summary(&mut self, style: SummaryStyle) {
+        if style == self.summary_style && !matches!(self.status, Status::Failed(_)) {
+            return;
+        }
+        self.summary_style = style;
+        self.send(Job::SummarizeFromBubble { style });
     }
 
     fn back_to_summary(&mut self) {
@@ -202,28 +216,37 @@ fn dice(s: &Bubble, k: &Kit) -> El {
         .on_press(|s: &mut Bubble| s.pick_style(s.style))
 }
 
-/// The reply styles, as a strip of chips like the pill's.
-fn styles(s: &Bubble, k: &Kit) -> El {
-    let mut strip = row().key("styles").gap(2.0).px(8.0).pb(4.0).center_y();
-    for style in ReplyStyle::ALL {
-        let current = style == s.style;
-        let mut chip = row()
-            .key(format!("style-{}", style.label()))
-            .role("button")
-            .label(style.label())
-            .focusable(false)
-            .h(24.0)
-            .px(8.0)
-            .center_y()
-            .radius(k.radius.md)
-            .cursor(Cursor::Pointer);
-        chip = if current { chip.fill(k.c.surface_raised_hover).checked(true) } else { chip.hover(k.c.hover) };
-        strip = strip.child(
-            chip.child(text(style.label()).font(k.ty.small_medium).color(if current { k.c.text_strong } else { k.c.text_weak }))
-                .on_press(move |s: &mut Bubble| s.pick_style(style)),
-        );
-    }
-    strip
+/// One style in a strip of chips like the pill's.
+fn chip(k: &Kit, key: String, label: &'static str, current: bool) -> El {
+    let chip = row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(false)
+        .h(24.0)
+        .px(8.0)
+        .center_y()
+        .radius(k.radius.md)
+        .cursor(Cursor::Pointer);
+    let chip = if current { chip.fill(k.c.surface_raised_hover).checked(true) } else { chip.hover(k.c.hover) };
+    chip.child(text(label).font(k.ty.small_medium).color(if current { k.c.text_strong } else { k.c.text_weak }))
+}
+
+fn strip(key: &'static str) -> El {
+    row().key(key).gap(2.0).px(8.0).pb(4.0).center_y()
+}
+
+fn reply_styles(s: &Bubble, k: &Kit) -> El {
+    strip("styles").children(ReplyStyle::ALL.map(|style| {
+        chip(k, format!("style-{}", style.label()), style.label(), style == s.style).on_press(move |s: &mut Bubble| s.pick_style(style))
+    }))
+}
+
+fn summary_styles(s: &Bubble, k: &Kit) -> El {
+    strip("summary-styles").children(SummaryStyle::ALL.map(|style| {
+        chip(k, format!("summary-{}", style.label()), style.label(), style == s.summary_style)
+            .on_press(move |s: &mut Bubble| s.pick_summary(style))
+    }))
 }
 
 fn content(s: &Bubble, k: &Kit) -> El {
@@ -315,8 +338,10 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
         .scroll(ScrollSpec { stick_bottom: matches!(s.status, Status::Streaming) })
         .child(content(s, k));
     let mut top = col().w_full().child(header(s, k));
-    if s.replying() {
-        top = top.child(styles(s, k));
+    match s.insight {
+        Some(Insight::Reply) => top = top.child(reply_styles(s, k)),
+        Some(Insight::Summary) => top = top.child(summary_styles(s, k)),
+        _ => {}
     }
     let card = k.elevate(
         col()
@@ -338,7 +363,23 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{group_digits, reading_label};
+    use super::{Bubble, Status, group_digits, reading_label};
+    use crate::ai::SummaryStyle;
+    use crate::engine::Job;
+
+    #[test]
+    fn the_summary_style_showing_is_only_asked_for_again_after_it_failed() {
+        let (jobs, sent) = std::sync::mpsc::channel();
+        let mut bubble = Bubble::new(Some(jobs));
+        bubble.status = Status::Done;
+        bubble.pick_summary(SummaryStyle::Standard);
+        assert!(sent.try_recv().is_err());
+        bubble.pick_summary(SummaryStyle::Todos);
+        assert!(matches!(sent.try_recv(), Ok(Job::SummarizeFromBubble { style: SummaryStyle::Todos })));
+        bubble.status = Status::Failed("offline".into());
+        bubble.pick_summary(SummaryStyle::Todos);
+        assert!(matches!(sent.try_recv(), Ok(Job::SummarizeFromBubble { style: SummaryStyle::Todos })));
+    }
 
     #[test]
     fn counts_read_like_numbers() {

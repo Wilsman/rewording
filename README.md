@@ -9,7 +9,8 @@ Highlight text anywhere on Windows and press **Ctrl+Shift+Space**:
 - **Anywhere else** (web pages, PDFs, read-only views) a bubble explains it.
   The model picks what fits: a summary, an answer to a question, a definition
   of a term, an explanation of code or an error, or a translation. The reply
-  streams in as it's written.
+  streams in as it's written. Chips on a summary write it again in another
+  style: One line, Key points, Simple or To-dos.
 
 Esc, a click elsewhere, typing or switching windows closes the popups. Esc
 while it's working drops the result.
