@@ -340,8 +340,9 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
     let mut top = col().w_full().child(header(s, k));
     match s.insight {
         Some(Insight::Reply) => top = top.child(reply_styles(s, k)),
-        Some(Insight::Summary) => top = top.child(summary_styles(s, k)),
-        _ => {}
+        // Small models mix these up, so a wrong label mustn't hide the styles.
+        Some(Insight::Summary | Insight::Explanation | Insight::Translation) => top = top.child(summary_styles(s, k)),
+        Some(Insight::Answer | Insight::Definition) | None => {}
     }
     let card = k.elevate(
         col()

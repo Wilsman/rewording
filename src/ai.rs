@@ -264,11 +264,13 @@ fn explain_system(text: &str) -> String {
         "First decide which one kind of help fits, and start your reply with exactly one tag line: [[Answer]], [[Definition]], [[Explanation]], [[Translation]], or [[Summary]]. Then a newline and the help itself.",
         "ANSWER, when the text is a question to be answered (a quiz, test, trivia, or factual question, with or without options): first line is the answer in a few words (with the option letter if options are given), second line starts with \"Why: \" and is one plain sentence of at most 25 words.",
         "DEFINITION, when the text is a single word, term, name, acronym, or short phrase (about five words or fewer): one or two plain sentences saying what it means or who or what it is.",
-        "EXPLANATION, when the text is code, a command, a formula, a regular expression, or an error message or log: one or two plain sentences on what it does or means, then for an error one line starting with \"Fix: \" with the likely fix.",
+        "EXPLANATION, only when the text itself is code, a command, a formula, a regular expression, or an error message or log: one or two plain sentences on what it does or means, then for an error one line starting with \"Fix: \" with the likely fix.",
         "TRANSLATION, when the text is mostly not in English: the English translation; for text over about 60 words, an English summary instead, shaped as for SUMMARY.",
+        "SUMMARY, for everything else: any ordinary sentences, such as an article, a guide, how-to steps, notes, history or a message, even about a technical subject.",
         summary_shape(text),
         "Every line must carry concrete specifics from the text: names, numbers, dates, decisions, or actions. Never describe the text (\"This article discusses...\"); state what it says.",
         "Plain text only: no headings, bold, preamble, or closing remarks. Write in English.",
+        "Before you write the tag, check it: a guide, tips, steps or directions written in sentences is [[Summary]]. [[Explanation]] is only for code, commands, formulas, errors and logs.",
     ]
     .join(" ")
 }
@@ -328,7 +330,7 @@ pub fn explain(engine: Engine, api_key: &str, model: &str, text: &str, on_text: 
 /// The shape a summary is written in, picked from the bubble.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SummaryStyle {
-    /// What a new bubble shows: the gist, plus points for longer text.
+    /// What a new bubble shows: the kind of help that fits, usually the gist.
     #[default]
     Standard,
     OneLine,

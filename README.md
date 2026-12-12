@@ -9,8 +9,9 @@ Highlight text anywhere on Windows and press **Ctrl+Shift+Space**:
 - **Anywhere else** (web pages, PDFs, read-only views) a bubble explains it.
   The model picks what fits: a summary, an answer to a question, a definition
   of a term, an explanation of code or an error, or a translation. The reply
-  streams in as it's written. Chips on a summary write it again in another
-  style: One line, Key points, Simple or To-dos.
+  streams in as it's written. Chips on a summary, explanation or
+  translation write it again in another style: One line, Key points, Simple or
+  To-dos.
 
 Esc, a click elsewhere, typing or switching windows closes the popups. Esc
 while it's working drops the result.
@@ -123,7 +124,7 @@ Developer tools:
 ```powershell
 cargo test
 # Render a view headless (scenes: pill working|ready|swapping|error,
-# bubble reading|summary|answer|error,
+# bubble reading|summary|explanation|answer|reply|error,
 # settings default|downloading|missing|unloaded|failed|openrouter|update-ready|update-downloading)
 target\release\rewording.exe --preview pill -- --snap pill.png --scene ready --theme light
 # Time the on-device model on fixture rewrites and explanations

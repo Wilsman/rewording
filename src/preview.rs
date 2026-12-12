@@ -31,6 +31,11 @@ const BUBBLE_SCENES: &[(&str, fn(&mut Bubble))] = &[
         b.insight = Some(Insight::Summary);
         b.text = SUMMARY.into();
     }),
+    ("explanation", |b| {
+        b.status = Status::Done;
+        b.insight = Some(Insight::Explanation);
+        b.text = "The code called map on a value that was undefined.\nFix: Give the list a default of [] before App renders it.".into();
+    }),
     ("answer", |b| {
         b.status = Status::Done;
         b.insight = Some(Insight::Answer);

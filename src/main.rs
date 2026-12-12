@@ -208,6 +208,10 @@ fn local_bench() {
         "The Treaty of Westphalia, signed in 1648, ended the Thirty Years' War and established the principle of state sovereignty, which became a cornerstone of modern international law. It recognised the independence of the Dutch Republic and the Swiss Confederation, and weakened the Holy Roman Emperor's authority over German princes.",
         "Which planet is known as the Red Planet? A. Venus B. Mars C. Jupiter D. Saturn",
         "idempotent",
+        // Guide text: prose, so a summary rather than an explanation.
+        "fire tools used to burn away fungus, clear blocked paths when you do not have a flamethrower.\nWhere to Find Thermal Igniters\nFire Equipment Cabinets: Check red wall boxes or cabinets near points of interest (POIs), including on the second floor behind the Reservoir tanks and on the staircase near the Burrows entrance.",
+        "How to reset your router\nHold the button on the back for 10 seconds until the light blinks amber, then wait two minutes before you reconnect. Your Wi-Fi name and password go back to the ones on the sticker.",
+        "git rebase --onto main feature~3 feature",
         "TypeError: Cannot read properties of undefined (reading 'map') at App.render (App.jsx:42)",
         "Die Sitzung wurde auf Donnerstag verschoben, weil viele am Montag nicht können.",
     ];
@@ -223,7 +227,7 @@ fn local_bench() {
     let meeting = "Notes from the launch sync. The beta has 412 users and crash-free sessions rose from 97.1% to 99.4% after the caching fix. Priya said the pricing page still shows the old $12 plan and will update it by Wednesday. Legal approved the new terms on Monday. Tom needs to email the 40 enterprise customers about the API rate limit, which drops from 1,000 to 600 requests a minute on 3 March. We agreed to skip the Android widget for this release because its OAuth token refresh is still flaky. Sam will book the retro once the launch date is confirmed.";
     let news = "The council approved the new bike lanes on Main Street on Tuesday by 7 votes to 2. The project costs $2.4M, paid for by the state transport grant, and parking drops from 120 to 86 spaces.";
     let message = "hey can you send me the Q3 deck before 4pm? also the door code changed to 4471, and dont forget to book the van for saturday";
-    for text in [meeting, passages[1], news, message] {
+    for text in [meeting, passages[1], news, message, passages[4], passages[6]] {
         for style in ai::SummaryStyle::ALL {
             let started = std::time::Instant::now();
             let reply = ai::summarize(Engine::Local, "", "", text, style, |_| true);

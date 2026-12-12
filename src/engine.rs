@@ -200,6 +200,8 @@ impl Worker {
                     BUSY.store(false, Ordering::Release);
                 }
             }
+            // Standard is what the bubble opened with, which may be an explanation.
+            Job::SummarizeFromBubble { style: ai::SummaryStyle::Standard } => self.ask_again(ai::Insight::Summary, Ask::Explain),
             Job::SummarizeFromBubble { style } => self.ask_again(ai::Insight::Summary, Ask::Summary(style)),
             Job::ReplyFromBubble { style, avoid } => self.ask_again(ai::Insight::Reply, Ask::Reply { style, avoid }),
             Job::StopBubbleStream => {
