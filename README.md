@@ -18,7 +18,8 @@ Highlight text anywhere on Windows and press **Ctrl+Shift+Space**:
   when it isn't in English. Press it again, or close the bubble, to stop.
   Drag the empty space along its top bar to move it.
 
-Esc, a click elsewhere, typing or switching windows closes the popups. Esc
+Esc, a click elsewhere, typing or switching windows closes the pill. The bubble
+stays open until you press its X or the shortcut again. Esc
 while it's working drops the result.
 
 It's built with [Rune](https://github.com/anomalyco/rune), a native GPU Rust UI

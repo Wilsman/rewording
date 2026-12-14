@@ -101,7 +101,6 @@ struct Shown {
 #[derive(Default)]
 struct Popups {
     pill: Option<(Shown, Option<isize>)>,
-    bubble: Option<(Shown, Option<isize>)>,
 }
 
 #[derive(Clone)]
@@ -210,11 +209,22 @@ impl Worker {
                 BUSY.store(false, Ordering::Release);
             }
             Job::RewordFromBubble => {
-                if let Some(Source { target, text, .. }) = self.bubble_source.take() {
-                    self.hide_bubble();
+                if let Some(Source { target, text, .. }) = self.bubble_source.clone() {
                     BUSY.store(true, Ordering::Release);
                     let snapshot = automation::save_clipboard().ok();
-                    self.reword(target, text, None, snapshot, false);
+                    // The bubble outlives clicks and typing, so the highlight may
+                    // be gone, and pasting would land somewhere else.
+                    let highlighted = automation::is_foreground_window(target.as_deref())
+                        && copy_selection(target.as_deref()).is_ok_and(|now| same_text(&now, &text));
+                    if let Some(snapshot) = &snapshot {
+                        let _ = automation::restore_clipboard(snapshot);
+                    }
+                    if highlighted {
+                        self.hide_bubble();
+                        self.reword(target, text, None, snapshot, false);
+                    } else {
+                        self.fail_near(None, None, "Highlight the text again and press the shortcut to reword it.".into());
+                    }
                     BUSY.store(false, Ordering::Release);
                 }
             }
@@ -263,7 +273,6 @@ impl Worker {
         self.generation.fetch_add(1, Ordering::AcqRel);
         // Its Stop button goes with it.
         speech::stop();
-        self.popups.lock().unwrap().bubble = None;
         self.shared.bubble.hide();
     }
 
@@ -505,9 +514,7 @@ impl Worker {
             b.source = text;
         });
         place(&self.shared.bubble, at, bubble::SIZE, bubble::INSET);
-        crate::drag::reset();
         self.shared.bubble.show();
-        self.popups.lock().unwrap().bubble = Some((Shown { rect: at.px, since: Instant::now(), idle: None }, handle_value(&target)));
         self.bubble_source = Some(source.clone());
         speech::prepare();
         self.stream_bubble(generation, source, Ask::Explain, practice);
@@ -804,8 +811,9 @@ fn replace_pasted(target: Option<&str>, pasted: &str, replacement: &str, restore
 
 // -- dismissal -------------------------------------------------------------
 
-/// Hides popups once the user moves on: Esc, a click elsewhere, typing,
-/// another window in front, or (for the pill) a while without the pointer.
+/// Hides the pill once the user moves on: Esc, a click elsewhere, typing,
+/// another window in front, or a while without the pointer. The bubble stays
+/// until its close button, so it can be read or listened to meanwhile.
 fn watch(shared: Shared, popups: Arc<Mutex<Popups>>) {
     let jobs = shared.jobs;
     let mut quiet_until = Instant::now();
@@ -813,11 +821,8 @@ fn watch(shared: Shared, popups: Arc<Mutex<Popups>>) {
     // they're let go, so a key another app left stuck down can't close it.
     let mut held_before: Vec<u16> = Vec::new();
     loop {
-        let (pill, bubble) = {
-            let shown = popups.lock().unwrap();
-            (shown.pill, shown.bubble)
-        };
-        if pill.is_none() && bubble.is_none() {
+        let pill = popups.lock().unwrap().pill;
+        if pill.is_none() {
             held_before = automation::held_keys();
             thread::sleep(Duration::from_millis(80));
             continue;
@@ -846,7 +851,7 @@ fn watch(shared: Shared, popups: Arc<Mutex<Popups>>) {
         let foreground_value = handle_value(&foreground);
         let own_foreground = automation::is_own_window(foreground.as_deref());
         let pointer = automation::cursor_position();
-        let dismiss = |popup: Option<(Shown, Option<isize>)>, typing_counts: bool| -> bool {
+        let dismiss = |popup: Option<(Shown, Option<isize>)>| -> bool {
             let Some((shown, target)) = popup else { return false };
             let over = pointer.is_some_and(|p| shown.rect.contains(p));
             let age = shown.since.elapsed().as_millis();
@@ -859,7 +864,7 @@ fn watch(shared: Shared, popups: Arc<Mutex<Popups>>) {
                     eprintln!("rewording: dismiss after {age} ms: click outside at {point:?}");
                     return true;
                 }
-                UserActivity::Typing if typing_counts => {
+                UserActivity::Typing => {
                     eprintln!("rewording: dismiss after {age} ms: typing");
                     return true;
                 }
@@ -875,15 +880,9 @@ fn watch(shared: Shared, popups: Arc<Mutex<Popups>>) {
             }
             idle
         };
-        if dismiss(pill, true) {
+        if dismiss(pill) {
             popups.lock().unwrap().pill = None;
             let _ = jobs.send(Job::DismissPill);
-        }
-        // A dragged bubble is no longer where it was placed.
-        let bubble = bubble.map(|(shown, target)| (Shown { rect: crate::drag::moved(shown.rect), ..shown }, target));
-        if !crate::drag::dragging() && dismiss(bubble, true) {
-            popups.lock().unwrap().bubble = None;
-            let _ = jobs.send(Job::DismissBubble);
         }
     }
 }
