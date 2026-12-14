@@ -7,7 +7,7 @@
 
 use std::sync::mpsc::Sender;
 
-use rune::{Anim, Cursor, Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row, spacer, text};
+use rune::{Anim, Cursor, Cx, El, Icon, Phase, ScrollSpec, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Spinner};
 
 use crate::ai::{Insight, ReplyStyle, SummaryStyle};
@@ -197,6 +197,12 @@ fn header(s: &Bubble, k: &Kit) -> El {
         _ => "Reading",
     };
     let mut bar = row()
+        // Its buttons take their own presses; a press anywhere else drags.
+        .on_drag(|_: &mut Bubble, drag, _| {
+            if drag.phase == Phase::Down {
+                crate::drag::start();
+            }
+        })
         .h(32.0)
         .pl(14.0)
         .pr(6.0)

@@ -13,6 +13,7 @@
 
 mod ai;
 mod automation;
+mod drag;
 mod engine;
 mod local;
 mod models;

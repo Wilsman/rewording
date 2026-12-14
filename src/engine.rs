@@ -505,6 +505,7 @@ impl Worker {
             b.source = text;
         });
         place(&self.shared.bubble, at, bubble::SIZE, bubble::INSET);
+        crate::drag::reset();
         self.shared.bubble.show();
         self.popups.lock().unwrap().bubble = Some((Shown { rect: at.px, since: Instant::now(), idle: None }, handle_value(&target)));
         self.bubble_source = Some(source.clone());
@@ -878,7 +879,9 @@ fn watch(shared: Shared, popups: Arc<Mutex<Popups>>) {
             popups.lock().unwrap().pill = None;
             let _ = jobs.send(Job::DismissPill);
         }
-        if dismiss(bubble, true) {
+        // A dragged bubble is no longer where it was placed.
+        let bubble = bubble.map(|(shown, target)| (Shown { rect: crate::drag::moved(shown.rect), ..shown }, target));
+        if !crate::drag::dragging() && dismiss(bubble, true) {
             popups.lock().unwrap().bubble = None;
             let _ = jobs.send(Job::DismissBubble);
         }

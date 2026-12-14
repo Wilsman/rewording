@@ -16,6 +16,7 @@ Highlight text anywhere on Windows and press **Ctrl+Shift+Space**:
   Search opens the question in your browser (a Google search).
   The speaker button reads the highlighted text aloud, or its translation
   when it isn't in English. Press it again, or close the bubble, to stop.
+  Drag the empty space along its top bar to move it.
 
 Esc, a click elsewhere, typing or switching windows closes the popups. Esc
 while it's working drops the result.
