@@ -18,6 +18,7 @@ mod local;
 mod models;
 mod preview;
 mod screen;
+mod speech;
 mod store;
 mod targets;
 mod tray;
@@ -92,6 +93,10 @@ fn main() {
 
     let pill = app.overlay(popup("Rewording", pill::SIZE, pill::view), Pill::new(Some(jobs.clone())));
     let bubble = app.overlay(popup("Rewording explanation", bubble::SIZE, bubble::view), Bubble::new(Some(jobs.clone())));
+
+    // The bubble's Read aloud button follows the voice: downloading, reading, done.
+    let redraw = Mutex::new(bubble.clone());
+    speech::on_change(move || redraw.lock().unwrap_or_else(|p| p.into_inner()).update(|_, _| {}));
 
     engine::start(Shared { settings: shared_settings.clone(), pill, bubble, jobs: jobs.clone(), window: window.clone() }, job_queue);
 

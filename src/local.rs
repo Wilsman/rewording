@@ -23,10 +23,10 @@ use sha2::{Digest, Sha256};
 
 pub struct ModelFile {
     pub name: &'static str,
-    file: &'static str,
-    url: &'static str,
+    pub file: &'static str,
+    pub url: &'static str,
     pub size: u64,
-    sha256: &'static str,
+    pub sha256: &'static str,
 }
 
 /// Picked in a December 2026 bake-off: on an RTX 4080 SUPER a short rewrite
@@ -150,7 +150,7 @@ pub fn start(download: bool) {
     std::thread::Builder::new()
         .name("local-model".into())
         .spawn(move || {
-            let loaded = fetch().and_then(|path| {
+            let loaded = fetch_model().and_then(|path| {
                 set_status(Status::Loading);
                 let started = Instant::now();
                 let local = Local::load(&path, !cfg!(debug_assertions))?;
@@ -279,14 +279,19 @@ fn prompt(system: &str, user: &str) -> String {
 // ---------------------------------------------------------------------------
 // Download
 
-fn fetch() -> Result<PathBuf, String> {
+fn fetch_model() -> Result<PathBuf, String> {
     let path = model_path().ok_or("LOCALAPPDATA isn't set, so there's nowhere to keep the model.")?;
-    if is_downloaded() {
-        return Ok(path);
+    if !is_downloaded() {
+        fetch(&MODEL, &path, &set_status)?;
     }
+    Ok(path)
+}
+
+/// Downloads `file` to `path` and checks it, telling `progress` how far it is.
+pub fn fetch(file: &ModelFile, path: &Path, progress: &dyn Fn(Status)) -> Result<(), String> {
     let dir = path.parent().expect("model path has a folder");
     std::fs::create_dir_all(dir).map_err(|error| format!("Couldn't create {}: {error}", dir.display()))?;
-    let part = path.with_extension("gguf.part");
+    let part = path.with_added_extension("part");
     // Each connection gets a fixed budget (ureq has no idle timeout), so a long
     // download is several resumed connections. Give up only after three
     // attempts in a row that got nowhere.
@@ -294,7 +299,7 @@ fn fetch() -> Result<PathBuf, String> {
     let mut stuck = 0;
     loop {
         let before = size(&part);
-        match download(&part) {
+        match download(file, &part, progress) {
             Ok(()) => break,
             Err(error) => {
                 eprintln!("local: download connection ended: {error}");
@@ -306,26 +311,25 @@ fn fetch() -> Result<PathBuf, String> {
             }
         }
     }
-    set_status(Status::Verifying);
-    if let Err(error) = verify(&part) {
+    progress(Status::Verifying);
+    if let Err(error) = verify(&part, file.sha256) {
         let _ = std::fs::remove_file(&part);
         return Err(error);
     }
-    std::fs::rename(&part, &path).map_err(|error| format!("Couldn't finish the download: {error}"))?;
-    Ok(path)
+    std::fs::rename(&part, path).map_err(|error| format!("Couldn't finish the download: {error}"))
 }
 
 /// Downloads into `part`, picking up where an earlier attempt stopped.
-fn download(part: &Path) -> Result<(), String> {
+fn download(wanted: &ModelFile, part: &Path, progress: &dyn Fn(Status)) -> Result<(), String> {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     let mut have = std::fs::metadata(part).map(|meta| meta.len()).unwrap_or(0);
-    if have > MODEL.size {
+    if have > wanted.size {
         have = 0;
     }
-    if have == MODEL.size {
+    if have == wanted.size {
         return Ok(());
     }
-    check_space(part, MODEL.size - have)?;
+    check_space(part, wanted.size - have)?;
     // Its own agent: the shared one has a 90 s overall timeout. The body budget
     // is per connection: it ends a stalled one, and caps a slow CDN connection
     // (seen at under 2 MB/s while a fresh one ran at 50) at a minute. The caller resumes.
@@ -337,7 +341,7 @@ fn download(part: &Path) -> Result<(), String> {
         .user_agent("Rewording")
         .build()
         .into();
-    let mut request = agent.get(MODEL.url);
+    let mut request = agent.get(wanted.url);
     if have > 0 {
         request = request.header("Range", format!("bytes={have}-"));
     }
@@ -370,7 +374,7 @@ fn download(part: &Path) -> Result<(), String> {
     let mut buffer = vec![0u8; 1 << 20];
     let mut last = Instant::now();
     let mut logged = have;
-    set_status(Status::Downloading { done: have, total: MODEL.size });
+    progress(Status::Downloading { done: have, total: wanted.size });
     // Some CDN connections crawl at a few hundred KB/s while a new one runs at
     // full speed, so a connection that stays slow is dropped and resumed.
     let (mut window_start, mut window_bytes) = (Instant::now(), 0u64);
@@ -395,12 +399,12 @@ fn download(part: &Path) -> Result<(), String> {
                 eprintln!("local: {} MB after {} s", have >> 20, started.elapsed().as_secs());
             }
             last = Instant::now();
-            set_status(Status::Downloading { done: have, total: MODEL.size });
+            progress(Status::Downloading { done: have, total: wanted.size });
         }
     }
     out.flush().map_err(|error| format!("Couldn't save the model: {error}"))?;
-    if have != MODEL.size {
-        return Err(format!("The download stopped early ({} of {} MB).", have >> 20, MODEL.size >> 20));
+    if have != wanted.size {
+        return Err(format!("The download stopped early ({} of {} MB).", have >> 20, wanted.size >> 20));
     }
     Ok(())
 }
@@ -408,7 +412,7 @@ fn download(part: &Path) -> Result<(), String> {
 const SLOW_WINDOW: Duration = Duration::from_secs(15);
 const SLOW_BYTES: u64 = 15 << 20;
 
-fn verify(part: &Path) -> Result<(), String> {
+fn verify(part: &Path, sha256: &str) -> Result<(), String> {
     let mut file = std::fs::File::open(part).map_err(|error| format!("Couldn't check the model: {error}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 4 << 20];
@@ -420,7 +424,7 @@ fn verify(part: &Path) -> Result<(), String> {
         hasher.update(&buffer[..read]);
     }
     let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    if digest == MODEL.sha256 { Ok(()) } else { Err("The downloaded model was damaged. Try the download again.".into()) }
+    if digest == sha256 { Ok(()) } else { Err("The downloaded model was damaged. Try the download again.".into()) }
 }
 
 #[cfg(windows)]

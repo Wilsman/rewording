@@ -17,6 +17,7 @@ use crate::automation::{self, ScreenPoint, UserActivity};
 use crate::local;
 use crate::models::{Engine, Mode, OutputFormat, Settings, Venue};
 use crate::screen::{self, Placement, PxRect};
+use crate::speech;
 use crate::targets;
 use crate::ui::bubble::{self, Bubble};
 use crate::ui::pill::{self, Phase, Pill};
@@ -260,6 +261,8 @@ impl Worker {
 
     fn hide_bubble(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+        // Its Stop button goes with it.
+        speech::stop();
         self.popups.lock().unwrap().bubble = None;
         self.shared.bubble.hide();
     }
@@ -505,6 +508,7 @@ impl Worker {
         self.shared.bubble.show();
         self.popups.lock().unwrap().bubble = Some((Shown { rect: at.px, since: Instant::now(), idle: None }, handle_value(&target)));
         self.bubble_source = Some(source.clone());
+        speech::prepare();
         self.stream_bubble(generation, source, Ask::Explain, practice);
     }
 

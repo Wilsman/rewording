@@ -3,7 +3,7 @@
 //! the model writes it. A summary can be written again in another style or
 //! turned into an answer, an answer can be looked up on the web, and any of
 //! them can draft a reply to the text, in a choice of styles, and reroll it.
-//! Like the pill, it never takes focus.
+//! Read aloud speaks the highlighted text. Like the pill, it never takes focus.
 
 use std::sync::mpsc::Sender;
 
@@ -12,6 +12,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 
 use crate::ai::{Insight, ReplyStyle, SummaryStyle};
 use crate::engine::Job;
+use crate::speech::{self, Speech};
 
 /// The overlay's size in points; the card grows to its content inside it.
 pub const SIZE: (f32, f32) = (440.0, 420.0);
@@ -24,6 +25,18 @@ static DICE: Icon = Icon {
     name: "rewording-dice",
     view: 16.0,
     body: r#"<rect x="2.5" y="2.5" width="11" height="11" rx="2.5" stroke="currentColor" fill="none"/><circle cx="5.6" cy="5.6" r="1.1" fill="currentColor"/><circle cx="8" cy="8" r="1.1" fill="currentColor"/><circle cx="10.4" cy="10.4" r="1.1" fill="currentColor"/>"#,
+};
+
+static SPEAKER: Icon = Icon {
+    name: "rewording-speaker",
+    view: 16.0,
+    body: r#"<path d="M2.5 6.25H4.75L8 3.5V12.5L4.75 9.75H2.5Z" stroke="currentColor" stroke-linejoin="round" fill="none"/><path d="M10.25 6C11.35 7.1 11.35 8.9 10.25 10" stroke="currentColor" stroke-linecap="round" fill="none"/><path d="M12 4.25C14.1 6.35 14.1 9.65 12 11.75" stroke="currentColor" stroke-linecap="round" fill="none"/>"#,
+};
+
+static STOP: Icon = Icon {
+    name: "rewording-stop",
+    view: 16.0,
+    body: r#"<rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/>"#,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +101,28 @@ impl Bubble {
 
     fn answering(&self) -> bool {
         self.insight == Some(Insight::Answer)
+    }
+
+    /// What Read aloud speaks: the highlighted text, or its translation when
+    /// it isn't in English, the only language the voice speaks. None while the
+    /// translation is still being written.
+    fn spoken(&self) -> Option<&str> {
+        let (insight, text) = match &self.summary {
+            Some((insight, text)) => (*insight, text),
+            None => (self.insight, &self.text),
+        };
+        if self.opened_with.or(insight) != Some(Insight::Translation) {
+            return Some(&self.source);
+        }
+        (self.summary.is_some() || self.status == Status::Done).then_some(text)
+    }
+
+    fn read_aloud(&mut self) {
+        if speech::state().is_on() {
+            speech::stop();
+        } else if let Some(text) = self.spoken() {
+            speech::speak(text.to_owned());
+        }
     }
 
     fn draft_reply(&mut self, style: ReplyStyle, avoid: Option<String>) {
@@ -165,11 +200,13 @@ fn header(s: &Bubble, k: &Kit) -> El {
         .h(32.0)
         .pl(14.0)
         .pr(6.0)
-        .gap(4.0)
+        // An answer has the longest title and the most buttons; they only just fit.
+        .gap(if s.answering() { 0.0 } else { 4.0 })
         .center_y()
         .child(text(title).font(k.ty.small_medium).color(k.c.text_weak))
         .child(spacer());
     let done = matches!(s.status, Status::Done);
+    bar = bar.child(read_aloud(s, k));
     if s.replying() {
         let back = s.summary.as_ref().and_then(|(insight, _)| *insight).unwrap_or(Insight::Summary).label();
         bar = bar.child(
@@ -237,6 +274,35 @@ fn header(s: &Bubble, k: &Kit) -> El {
             .build(k)
             .key("close"),
     )
+}
+
+/// Speaks the highlighted text, whatever the bubble says about it, or stops.
+fn read_aloud(s: &Bubble, k: &Kit) -> El {
+    let on = speech::state().is_on();
+    let help = match on {
+        true => "Stop reading",
+        false if speech::is_downloaded() => "Read the highlighted text aloud",
+        false => "Read the highlighted text aloud. The first time downloads a 65 MB voice.",
+    };
+    IconButton::new(if on { &STOP } else { &SPEAKER })
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .label(if on { "Stop reading" } else { "Read aloud" })
+        .help(help)
+        .disabled(!on && s.spoken().is_none())
+        .on_press(Bubble::read_aloud)
+        .build(k)
+        .key("read-aloud")
+}
+
+/// A line under the header while the voice downloads, or why it can't speak.
+fn speech_note(k: &Kit) -> Option<El> {
+    let (words, color) = match speech::state() {
+        Speech::Downloading { percent } => (format!("Getting the voice, one time only… {percent}%"), k.c.text_weak),
+        Speech::Failed(error) => (error, k.c.danger.fg),
+        Speech::Off | Speech::Starting | Speech::Speaking => return None,
+    };
+    Some(row().key("speech-note").w_full().px(14.0).pb(6.0).child(text(words).font(k.ty.small).color(color).wrap()))
 }
 
 /// Rolls a different reply; it shakes while one is drafting.
@@ -388,7 +454,7 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
         .pt(2.0)
         .scroll(ScrollSpec { stick_bottom: matches!(s.status, Status::Streaming) })
         .child(content(s, k));
-    let mut top = col().w_full().child(header(s, k));
+    let mut top = col().w_full().child(header(s, k)).children(speech_note(k));
     match s.insight {
         Some(Insight::Reply) => top = top.child(reply_styles(s, k)),
         // Small models mix these up, so a wrong label mustn't hide the styles.
@@ -453,6 +519,29 @@ mod tests {
                 assert!(matches!(sent.try_recv(), Ok(Job::AnswerFromBubble)));
             }
         }
+    }
+
+    #[test]
+    fn reading_aloud_speaks_the_highlighted_text_or_its_translation() {
+        let mut bubble = Bubble::new(None);
+        bubble.source = "Guten Tag".into();
+        // Before the model has said what the text is.
+        assert_eq!(bubble.spoken(), Some("Guten Tag"));
+        bubble.insight = Some(Insight::Summary);
+        bubble.text = "A greeting.".into();
+        bubble.status = Status::Done;
+        assert_eq!(bubble.spoken(), Some("Guten Tag"));
+        bubble.insight = Some(Insight::Translation);
+        bubble.text = "Good day".into();
+        bubble.status = Status::Streaming;
+        assert_eq!(bubble.spoken(), None);
+        bubble.status = Status::Done;
+        assert_eq!(bubble.spoken(), Some("Good day"));
+        // A reply to it may be in German, so the translation is still what's read.
+        bubble.draft_reply(Default::default(), None);
+        bubble.insight = Some(Insight::Reply);
+        bubble.text = "Danke!".into();
+        assert_eq!(bubble.spoken(), Some("Good day"));
     }
 
     #[test]

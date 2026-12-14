@@ -12,6 +12,7 @@ use crate::models::{Engine, Mode, Settings};
 use crate::ui::bubble::{self, Bubble, Status};
 use crate::ui::pill::{self, Phase, Pill};
 use crate::engine::Practice;
+use crate::speech::{self, Speech};
 use crate::ui::settings::{self, SettingsUi};
 use crate::ui::tour::Step;
 
@@ -52,6 +53,24 @@ const BUBBLE_SCENES: &[(&str, fn(&mut Bubble))] = &[
         b.insight = Some(Insight::Reply);
         b.summary = Some((Some(Insight::Summary), SUMMARY.into()));
         b.text = "Thanks for the update. Glad the bike lanes got approved; I'll plan around the March start. Do you know yet which blocks lose parking first?".into();
+    }),
+    ("speaking", |b| {
+        speech::preview(Speech::Speaking);
+        b.status = Status::Done;
+        b.insight = Some(Insight::Summary);
+        b.text = SUMMARY.into();
+    }),
+    ("voice-downloading", |b| {
+        speech::preview(Speech::Downloading { percent: 42 });
+        b.status = Status::Done;
+        b.insight = Some(Insight::Summary);
+        b.text = SUMMARY.into();
+    }),
+    ("voice-failed", |b| {
+        speech::preview(Speech::Failed("Couldn't get the voice. Couldn't download the model: connection timed out".into()));
+        b.status = Status::Done;
+        b.insight = Some(Insight::Answer);
+        b.text = "B. Canberra".into();
     }),
     ("error", |b| b.status = Status::Failed("Couldn't reach OpenRouter: connection timed out.".into())),
 ];

@@ -14,6 +14,8 @@ Highlight text anywhere on Windows and press **Ctrl+Shift+Space**:
   To-dos. The Answer chip answers a question the model took for ordinary text.
   Answers come from the model's memory, so they're marked unverified, and
   Search opens the question in your browser (a Google search).
+  The speaker button reads the highlighted text aloud, or its translation
+  when it isn't in English. Press it again, or close the bubble, to stop.
 
 Esc, a click elsewhere, typing or switching windows closes the popups. Esc
 while it's working drops the result.
@@ -59,6 +61,15 @@ On an RTX 4080 SUPER:
 Gemma 4 E2B was picked in a December 2026 bake-off as the smallest model that
 always followed the format (no preamble, a `[[Kind]]` tag on every
 explanation) and kept URLs and @mentions intact.
+
+Read aloud uses **Phonon 31M** with the British voice Maeve (both Apache 2.0,
+65 MB together), through Gradium's own Rust runtime, `ptts`. They download the
+first time you press the button, into `phonon-31m-en` beside the model, and are
+checked the same way. It speaks English only and runs on the processor, so the
+graphics card stays free. Once loaded, the first sound came after 140 to 220 ms
+on a Ryzen 7 5800X3D. The voice is freed after 5 min unused and takes about 1 s
+to load again, which starts when the bubble opens. The text never leaves your
+PC, even with OpenRouter.
 
 OpenRouter is still there under Settings > Runs on, for bigger online models.
 To answer a question, the model also gets the title of the window it was asked
@@ -130,9 +141,13 @@ Developer tools:
 ```powershell
 cargo test
 # Render a view headless (scenes: pill working|ready|swapping|error,
-# bubble reading|summary|explanation|answer|answer-tip|reply|error,
+# bubble reading|summary|explanation|answer|answer-tip|reply|error|
+#   speaking|voice-downloading|voice-failed,
 # settings default|downloading|missing|unloaded|failed|openrouter|update-ready|update-downloading)
 target\release\rewording.exe --preview pill -- --snap pill.png --scene ready --theme light
+# Read aloud with the real voice: odd selections, and playing then stopping (out loud)
+cargo test --release -- --ignored odd
+cargo test --release -- --ignored plays
 # Time the on-device model on fixture rewrites and explanations
 target\release\rewording.exe --local-bench
 # Time an OpenRouter rewrite and explanation with the saved key and model (or a named model)

@@ -30,6 +30,10 @@ serde_json = "1"
 ureq = { version = "3.4", default-features = false, features = ["native-tls", "json"] }
 llama-cpp-2 = { version = "0.1.161", features = ["vulkan"] }
 sha2 = "0.10"
+# Read aloud: Phonon's own runtime, on the CPU so the graphics card stays free
+# for the model. `xn` is its tensor library, named here only to set its threads.
+ptts = { version = "0.8.5", features = ["hf"] }
+xn = "0.2.16"
 # Unpacks the release zip for in-app updates.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
@@ -40,6 +44,7 @@ winreg = "0.55.0"
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
   "Win32_Storage_FileSystem",
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
