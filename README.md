@@ -68,8 +68,8 @@ first time you press the button, into `phonon-31m-en` beside the model, and are
 checked the same way. It speaks English only and runs on the processor, so the
 graphics card stays free. Once loaded, the first sound came after 140 to 220 ms
 on a Ryzen 7 5800X3D. The voice is freed after 5 min unused and takes about 1 s
-to load again, which starts when the bubble opens. The text never leaves your
-PC, even with OpenRouter.
+to load again, which starts when the bubble opens. The voice itself sends
+nothing online; with OpenRouter, the bubble's explanation still does.
 
 OpenRouter is still there under Settings > Runs on, for bigger online models.
 To answer a question, the model also gets the title of the window it was asked
@@ -186,8 +186,14 @@ To skip the wait for GitHub's build, use `.\scripts\release.ps1 -Local`
 (with `-NotesFile` if you like). It does the same build and checks here,
 pushes HEAD, uploads both files to a draft release and publishes it. That
 creates the tag, and the Release workflow it starts sees the zip is already
-there and stops. The first local build compiles llama.cpp into
-`target\dist`; later ones reuse it.
+there and stops. This is the fast way: the first local build compiles
+llama.cpp into `target\dist`, and later ones reuse it.
+
+To keep it fast, leave `LIBCLANG_PATH` exactly as it was for the last build.
+Any change, even `\` to `/`, compiles llama.cpp again (3 to 5 min). The value the
+cache was built with is in
+`target\dist\release\.fingerprint\bindgen-*\run-build-script-*.json`. Deleting
+`target\dist` also starts over, and new dependencies compile once.
 
 `.\scripts\release.ps1` without `-Publish` does the same build and checks
 locally. It needs [Inno Setup 6](https://jrsoftware.org/isdl.php), or
