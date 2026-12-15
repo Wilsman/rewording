@@ -58,9 +58,13 @@ windows = { version = "0.62.2", features = [
   "Win32_System_Variant",
 ] }
 
+# No LTO and Cargo's default 16 codegen units, as Hex ships: whole-program
+# ThinLTO with one unit made a one-line change take about 1m35s to rebuild
+# (52s with 16 units) and saved under 1 MB, and --local-bench ran at the same
+# speed without it (December 2026). Incremental (Hex doesn't set it) cuts a
+# warm scripts\release.ps1 after an edit from 40-60s to about 30s.
 [profile.release]
-codegen-units = 1
-lto = "thin"
+incremental = true
 opt-level = 3
 panic = "abort"
 strip = true
