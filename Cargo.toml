@@ -1,11 +1,11 @@
 [package]
 name = "rewording"
-version = "0.4.10"
+version = "0.4.11"
 description = "Highlight text, press one key: reword it in place or get a clean summary"
 edition = "2024"
 license = "MIT"
 
-# Its own workspace, so it never mixes with the Tauri app in `src-tauri/`.
+# Its own workspace, so it never joins one in a folder above.
 [workspace]
 
 # Rune pins a `dev` revision and patches these crates in its own workspace; a
