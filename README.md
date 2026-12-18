@@ -146,7 +146,7 @@ cargo test
 # bubble reading|summary|explanation|answer|answer-tip|reply|error|
 #   speaking|voice-downloading|voice-failed,
 # settings default|downloading|missing|unloaded|failed|openrouter|update-ready|update-downloading)
-target\release\rewording.exe --preview pill -- --snap pill.png --scene ready --theme light
+target\debug\rewording.exe --preview pill -- --snap pill.png --scene ready --theme light
 # Read aloud with the real voice: odd selections, and playing then stopping (out loud)
 cargo test --release -- --ignored odd
 cargo test --release -- --ignored plays

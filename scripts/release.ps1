@@ -57,7 +57,13 @@ $dist = Join-Path $PWD 'target\dist'
 $env:CARGO_HOME = Join-Path $dist 'cargo'
 $env:CARGO_TARGET_DIR = $dist
 $sysroot = (rustc --print sysroot).Trim()
-$env:RUSTFLAGS = "--remap-path-prefix=$($env:CARGO_HOME)=cargo --remap-path-prefix=$sysroot=rust --remap-path-prefix=$PWD=rewording"
+# Link the VC++ runtime into the exe, and have llama.cpp do the same, so it
+# starts on a PC without the Visual C++ Redistributable installed. The CMake
+# Visual Studio generator ignores the -MT that LLAMA_STATIC_CRT adds to the
+# compiler flags and uses its /MD default unless the runtime library is pinned.
+$env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$($env:CARGO_HOME)=cargo --remap-path-prefix=$sysroot=rust --remap-path-prefix=$PWD=rewording"
+$env:LLAMA_STATIC_CRT = '1'
+$env:CMAKE_MSVC_RUNTIME_LIBRARY = 'MultiThreaded'
 
 # A fresh llama.cpp build sometimes fails at vulkan-shaders-gen (MSB8066);
 # running it again gets past it.
@@ -70,6 +76,16 @@ foreach ($attempt in 1..3) {
 cargo test --release
 if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
 $exe = Join-Path $PWD 'target\dist\release\rewording.exe'
+
+# Shipping without the Visual C++ Redistributable means the exe must not
+# import its DLLs at load time; fail here if one creeps back in.
+$dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+if (-not $dumpbin) { throw 'dumpbin.exe was not found under Visual Studio' }
+$imports = & $dumpbin.FullName /dependents $exe
+if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed' }
+$redist = $imports | Select-String -Pattern 'VCRUNTIME|MSVCP|vcomp'
+if ($redist) { throw "rewording.exe imports Visual C++ runtime DLLs: $($redist -join ', ')" }
 
 # Nothing that names this PC or its user goes out in what's released.
 # (No git email set, as on GitHub's runners, exits 1; that mustn't become this script's result.)

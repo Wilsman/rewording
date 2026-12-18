@@ -28,7 +28,9 @@ serde_json = "1"
 # Blocking HTTPS on worker threads over Windows' own TLS (SChannel). One agent
 # is shared so the connection to OpenRouter stays warm between runs.
 ureq = { version = "3.4", default-features = false, features = ["native-tls", "json"] }
-llama-cpp-2 = { version = "0.1.161", features = ["vulkan"] }
+# OpenMP is off (it is a default feature): it imports VCOMP140.DLL, which the
+# installer doesn't ship. ggml's own threadpool does the work instead.
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["common", "vulkan"] }
 sha2 = "0.10"
 # Read aloud: Phonon's own runtime, on the CPU so the graphics card stays free
 # for the model. `xn` is its tensor library, named here only to set its threads.
