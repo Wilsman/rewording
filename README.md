@@ -203,6 +203,16 @@ The Windows release stays the main release; the macOS zip is just another
 asset on it. `--upload` checks that HEAD is exactly the tag's commit and
 replaces an existing macOS asset if you rerun it.
 
+The Release workflow does this by itself when a release has no macOS zip yet:
+after the Windows job it builds on `macos-latest` (Apple Silicon) and adds
+`rewording-macos-arm64.zip` to the release Windows made. It never publishes a
+release of its own, so a Mac-only release can't become the latest one the
+Windows updater sees. To add the macOS build to a release that already went
+out, run the workflow from the Actions tab with that tag.
+
+The macOS build is ad-hoc signed, not notarized. Another Mac may need a
+right-click → Open the first time, or `xattr -d com.apple.quarantine rewording`.
+
 To keep it fast, leave `LIBCLANG_PATH` exactly as it was for the last build.
 Any change, even `\` to `/`, compiles llama.cpp again (3 to 5 min). The value the
 cache was built with is in
