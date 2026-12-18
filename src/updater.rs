@@ -3,9 +3,12 @@
 //! A newer release downloads in the background, its size and SHA-256 (from
 //! GitHub's asset digest) are checked, and its `rewording.exe` waits in
 //! `%LOCALAPPDATA%\Rewording\updates` until the user restarts. Checks go on
-//! while one waits, so a newer release replaces it. Restart to update starts
-//! the new one; quitting with an update waiting installs it too, for the next
-//! launch.
+//! while one waits, so a newer release replaces it. A failed check or
+//! download tries again after 5 minutes, then 10, 20 and 40, then hourly.
+//! Restart to update checks once more (15 s at most) so it starts the newest
+//! release, then starts it; quitting with an update waiting installs it too,
+//! for the next launch. The waiting release's notes show under Restart to
+//! update, as Hex shows its.
 //!
 //! Rewording is one exe (installed by installer/rewording.iss, or unzipped
 //! anywhere). To install, the downloaded exe runs with `--install-update`: it
@@ -28,6 +31,14 @@ const ASSET: &str = "rewording-windows-x64.zip";
 const EXE: &str = "rewording.exe";
 const STARTUP_DELAY: Duration = Duration::from_secs(10);
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// The first retry after a failed check; each further failure doubles it, up
+/// to `CHECK_INTERVAL`.
+const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+/// The check behind Restart to update: an unreachable GitHub mustn't hold the
+/// restart for long.
+const RESTART_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// The most release-note lines kept for the sidebar.
+const MAX_NOTES: usize = 10;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +54,8 @@ pub enum Status {
     Downloading { version: String, done: u64, total: u64 },
     /// Downloaded and checked; Restart to update installs it.
     Ready { version: String },
+    /// Restart to update was pressed: a last check, then the restart.
+    Restarting { version: String },
     /// Installed; the next launch runs it.
     Installed { version: String },
     Failed(String),
@@ -54,15 +67,28 @@ struct Staged {
     exe: PathBuf,
 }
 
+/// What the waiting release changed: its notes' bullet points, and its page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notes {
+    pub url: String,
+    pub items: Vec<String>,
+}
+
 struct Core {
     status: Status,
     staged: Option<Staged>,
+    /// The notes of the release in `staged`.
+    notes: Option<Notes>,
     check_requested: bool,
+    restart_requested: bool,
 }
 
-static CORE: Mutex<Core> = Mutex::new(Core { status: Status::Waiting, staged: None, check_requested: false });
+static CORE: Mutex<Core> =
+    Mutex::new(Core { status: Status::Waiting, staged: None, notes: None, check_requested: false, restart_requested: false });
 static WAKE: Condvar = Condvar::new();
 static NOTIFY: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+/// Quits the app once Restart to update has handed the update over.
+static QUIT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 fn core() -> std::sync::MutexGuard<'static, Core> {
     CORE.lock().unwrap_or_else(|p| p.into_inner())
@@ -72,9 +98,17 @@ pub fn status() -> Status {
     core().status.clone()
 }
 
-/// Sets a status for `--preview` scenes.
-pub fn preview(status: Status) {
-    core().status = status;
+/// The waiting release's notes, while Restart to update shows.
+pub fn notes() -> Option<Notes> {
+    let core = core();
+    matches!(core.status, Status::Ready { .. }).then(|| core.notes.clone()).flatten()
+}
+
+/// Sets a status, and notes, for `--preview` scenes.
+pub fn preview(status: Status, notes: Option<Notes>) {
+    let mut core = core();
+    core.status = status;
+    core.notes = notes;
 }
 
 fn set_status(status: Status) {
@@ -114,9 +148,11 @@ fn updates_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Rewording").join("updates"))
 }
 
-/// Starts the update thread. `notify` runs whenever the status changes.
-pub fn start(notify: impl Fn() + Send + Sync + 'static) {
+/// Starts the update thread. `notify` runs whenever the status changes;
+/// `quit` quits the app once Restart to update has handed the update over.
+pub fn start(notify: impl Fn() + Send + Sync + 'static, quit: impl Fn() + Send + Sync + 'static) {
     let _ = NOTIFY.set(Box::new(notify));
+    let _ = QUIT.set(Box::new(quit));
     let Ok(exe) = std::env::current_exe() else { return set_status(Status::Off("Couldn't find Rewording's own file.")) };
     clean_up(&exe);
     if let Some(reason) = off_reason(&exe) {
@@ -126,17 +162,52 @@ pub fn start(notify: impl Fn() + Send + Sync + 'static) {
     std::thread::Builder::new()
         .name("updater".into())
         .spawn(move || {
-            wait(STARTUP_DELAY);
+            let mut failures = 0u32;
+            let mut restarting = wait(STARTUP_DELAY);
             loop {
-                check(writable);
-                wait(CHECK_INTERVAL);
+                let ok = check(writable, restarting);
+                if restarting {
+                    finish_restart();
+                }
+                failures = if ok { 0 } else { (failures + 1).min(8) };
+                restarting = wait(retry_delay(failures));
             }
         })
         .expect("spawn the update thread");
 }
 
-/// Sleeps for `period`, or until "Check for updates" asks.
-fn wait(period: Duration) {
+/// How long to wait before the next check, after `failures` failed ones in a row.
+fn retry_delay(failures: u32) -> Duration {
+    match failures {
+        0 => CHECK_INTERVAL,
+        n => (RETRY_AFTER * 2u32.pow(n - 1)).min(CHECK_INTERVAL),
+    }
+}
+
+/// After Restart to update's last check: hands the waiting update (the one
+/// just found, if newer) over and quits. A quit that came first has already
+/// handed it over; with nothing waiting (the release was withdrawn), Rewording
+/// carries on.
+fn finish_restart() {
+    if core().staged.is_none() {
+        return;
+    }
+    match hand_over(true) {
+        Ok(()) => {
+            if let Some(quit) = QUIT.get() {
+                quit();
+            }
+        }
+        Err(error) => {
+            eprintln!("updater: couldn't restart into the update: {error}");
+            set_status(Status::Failed(error));
+        }
+    }
+}
+
+/// Sleeps for `period`, or until "Check for updates" or Restart to update
+/// asks; true for Restart to update.
+fn wait(period: Duration) -> bool {
     let mut core = core();
     let deadline = std::time::Instant::now() + period;
     while !core.check_requested {
@@ -147,12 +218,16 @@ fn wait(period: Duration) {
         core = WAKE.wait_timeout(core, left).unwrap_or_else(|p| p.into_inner()).0;
     }
     core.check_requested = false;
+    std::mem::take(&mut core.restart_requested)
 }
 
 /// "Check for updates": checks now, unless a check or download is running.
 pub fn check_now() {
     let mut core = core();
-    if matches!(core.status, Status::Off(_) | Status::Checking | Status::Downloading { .. } | Status::Installed { .. }) {
+    if matches!(
+        core.status,
+        Status::Off(_) | Status::Checking | Status::Downloading { .. } | Status::Restarting { .. } | Status::Installed { .. }
+    ) {
         return;
     }
     core.check_requested = true;
@@ -184,6 +259,10 @@ fn clean_up(exe: &Path) {
 struct Release {
     tag_name: String,
     #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
     draft: bool,
     #[serde(default)]
     prerelease: bool,
@@ -210,26 +289,73 @@ fn agent(timeout: Duration) -> ureq::Agent {
         .into()
 }
 
-fn check(writable: bool) {
+/// One check; false when it failed. During Restart to update the status stays
+/// Restarting (unless a newer release downloads) and the check is short.
+fn check(writable: bool, restarting: bool) -> bool {
     let staged = core().staged.clone();
     // A waiting update stays offered while a background check runs.
-    if staged.is_none() {
+    if staged.is_none() && !restarting {
         set_status(Status::Checking);
     }
-    match check_once(writable, staged.as_ref()) {
-        Ok(status) => set_status(status),
+    let timeout = if restarting { RESTART_CHECK_TIMEOUT } else { Duration::from_secs(30) };
+    match check_once(writable, staged.as_ref(), timeout) {
+        Ok(Status::Ready { version }) if restarting => {
+            set_status(Status::Restarting { version });
+            true
+        }
+        Ok(status) => {
+            set_status(status);
+            true
+        }
         Err(error) => {
             eprintln!("updater: {error}");
             match staged {
+                // Restart to update goes ahead with the one it has.
+                Some(staged) if restarting => set_status(Status::Restarting { version: staged.version }),
                 Some(staged) => set_status(Status::Ready { version: staged.version }),
                 None => set_status(Status::Failed(error)),
             }
+            false
         }
     }
 }
 
-fn check_once(writable: bool, staged: Option<&Staged>) -> Result<Status, String> {
-    let mut response = agent(Duration::from_secs(30))
+/// The bullet points of a release's notes (`- ` or `* ` lines), without
+/// Markdown emphasis, links or GitHub's "by @someone in #1" credit.
+fn note_items(body: &str) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let Some(item) = line.trim().strip_prefix("- ").or_else(|| line.trim().strip_prefix("* ")) else { continue };
+        let item = item.split(" by @").next().unwrap_or(item);
+        let mut plain = String::with_capacity(item.len());
+        let mut rest = item;
+        // [text](url) becomes text.
+        while let Some(open) = rest.find('[') {
+            let Some(close) = rest[open..].find("](").map(|i| open + i) else { break };
+            let Some(end) = rest[close..].find(')').map(|i| close + i) else { break };
+            plain.push_str(&rest[..open]);
+            plain.push_str(&rest[open + 1..close]);
+            rest = &rest[end + 1..];
+        }
+        plain.push_str(rest);
+        let plain: String = plain.chars().filter(|c| !matches!(c, '*' | '`') && !c.is_control()).collect();
+        let plain = plain.trim().to_owned();
+        if !plain.is_empty() && items.len() < MAX_NOTES {
+            items.push(plain);
+        }
+    }
+    items
+}
+
+fn release_notes(release: &Release, version: &str) -> Notes {
+    Notes {
+        url: release.html_url.clone().unwrap_or_else(|| format!("https://github.com/Wilsman/rewording/releases/tag/v{version}")),
+        items: release.body.as_deref().map(note_items).unwrap_or_default(),
+    }
+}
+
+fn check_once(writable: bool, staged: Option<&Staged>, timeout: Duration) -> Result<Status, String> {
+    let mut response = agent(timeout)
         .get(&latest_url())
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
@@ -244,10 +370,14 @@ fn check_once(writable: bool, staged: Option<&Staged>) -> Result<Status, String>
     let release: Release = response.body_mut().read_json().map_err(|error| format!("Couldn't read the update details: {error}"))?;
     let version = release.tag_name.trim_start_matches('v').to_owned();
     if release.draft || release.prerelease || !newer(&version, VERSION) {
-        core().staged = None;
+        let mut core = core();
+        core.staged = None;
+        core.notes = None;
         return Ok(Status::Current);
     }
     if staged.is_some_and(|staged| staged.version == version) {
+        // The notes may have been edited since it downloaded.
+        core().notes = Some(release_notes(&release, &version));
         return Ok(Status::Ready { version });
     }
     if !writable {
@@ -265,6 +395,7 @@ fn check_once(writable: bool, staged: Option<&Staged>) -> Result<Status, String>
     if let Some(old) = core.staged.replace(Staged { version: version.clone(), exe }) {
         let _ = old.exe.parent().map(std::fs::remove_dir_all);
     }
+    core.notes = Some(release_notes(&release, &version));
     Ok(Status::Ready { version })
 }
 
@@ -382,10 +513,24 @@ fn detach(command: &mut std::process::Command) {
     command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
 }
 
-/// Restart to update: the update installs itself once this process exits,
-/// then starts. The caller quits next.
+/// Restart to update: the update thread checks once more, so a release that
+/// came out since the download is the one that starts, then hands it over
+/// and quits Rewording (`finish_restart`). A second press changes nothing.
 pub fn restart() -> Result<(), String> {
-    hand_over(true)
+    let mut core = core();
+    if matches!(core.status, Status::Restarting { .. }) {
+        return Ok(());
+    }
+    let version = core.staged.as_ref().map(|staged| staged.version.clone()).ok_or("No update is ready.")?;
+    core.restart_requested = true;
+    core.check_requested = true;
+    core.status = Status::Restarting { version };
+    WAKE.notify_all();
+    drop(core);
+    if let Some(notify) = NOTIFY.get() {
+        notify();
+    }
+    Ok(())
 }
 
 /// Quitting with an update waiting installs it, so the next launch runs it.
@@ -485,5 +630,19 @@ mod tests {
         let release: Release = serde_json::from_str(json).unwrap();
         assert_eq!(release.tag_name, "v0.3.0");
         assert_eq!(release.assets[0].digest.as_deref(), Some("sha256:ab"));
+        assert_eq!(release.body.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn release_notes_keep_their_bullet_points() {
+        let body = "## What's Changed\n- The bubble **stays** open.\r\n* Fix [the shortcut](https://x.y/1) by @someone in https://github.com/a/b/pull/2\nNot a point\n\n**Full Changelog**: v1...v2";
+        assert_eq!(note_items(body), ["The bubble stays open.", "Fix the shortcut"]);
+        assert!(note_items("").is_empty());
+    }
+
+    #[test]
+    fn failed_checks_retry_sooner_then_hourly() {
+        let minutes = |failures| retry_delay(failures).as_secs() / 60;
+        assert_eq!([0, 1, 2, 3, 4, 5, 8].map(minutes), [60, 5, 10, 20, 40, 60, 60]);
     }
 }

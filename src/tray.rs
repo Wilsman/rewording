@@ -22,8 +22,13 @@ fn menu(current: Mode) -> Vec<TrayItem> {
         items.push(TrayItem::action(format!("mode:{}", mode.id()), format!("{mark}{}", mode.label())));
     }
     items.push(TrayItem::Separator);
-    if let updater::Status::Ready { version } = updater::status() {
-        items.push(TrayItem::action("update", format!("Restart to update to {version}")));
+    // Like Hex's tray: the same offer as the sidebar. A dimmed item takes an
+    // id of its own, so the menu never keeps it dimmed once it comes back.
+    match updater::status() {
+        updater::Status::Ready { version } => items.push(TrayItem::action("update", format!("Restart to update to {version}"))),
+        updater::Status::Restarting { .. } => items.push(TrayItem::action("update-restarting", "Restarting to update…").enabled(false)),
+        updater::Status::Available { version } => items.push(TrayItem::action("download-update", format!("Download version {version}…"))),
+        _ => {}
     }
     items.push(TrayItem::action("quit", "Quit Rewording"));
     items
@@ -37,9 +42,17 @@ pub fn refresh(mode: Mode) {
     }
 }
 
-/// Shows or hides Restart to update.
+const TOOLTIP: &str = "Rewording: highlight text and press the shortcut";
+
+/// Shows or hides Restart to update, and says in the tooltip that one waits.
 pub fn refresh_updates() {
     refresh(Mode::ALL[CURRENT.load(Ordering::Relaxed) as usize]);
+    if let Some(tray) = TRAY.get() {
+        tray.set_tooltip(match updater::status() {
+            updater::Status::Ready { .. } => "Rewording: update ready",
+            _ => TOOLTIP,
+        });
+    }
 }
 
 /// Adds the icon. Without one (Explorer not running), the settings window opens instead.
@@ -47,13 +60,16 @@ pub fn install(settings: &Arc<Mutex<Settings>>, window: AppHandle<SettingsUi>) -
     let current = settings.lock().unwrap_or_else(|p| p.into_inner()).default_mode;
     CURRENT.store(Mode::ALL.iter().position(|m| *m == current).unwrap_or(0) as u8, Ordering::Relaxed);
     let spec = TraySpec::new("rewording", "Rewording", TrayIcon::rgba(32, 32, ICON.to_vec()))
-        .tooltip("Rewording: highlight text and press the shortcut")
+        .tooltip(TOOLTIP)
         .menu(menu(current));
     let tray = Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => window.open(),
         TrayEvent::Menu(id) if id == "settings" => window.open(),
         TrayEvent::Menu(id) if id == "quit" => window.quit(),
-        TrayEvent::Menu(id) if id == "update" => window.update(|s, tx| s.restart_to_update(tx)),
+        TrayEvent::Menu(id) if id == "update" => window.update(|s, _| s.restart_to_update()),
+        TrayEvent::Menu(id) if id == "download-update" => window.update(|_, tx| {
+            let _ = tx.open_url(updater::RELEASES_PAGE);
+        }),
         TrayEvent::Menu(id) => {
             if let Some(mode) = id.strip_prefix("mode:").and_then(Mode::from_id) {
                 window.update(move |s, tx| s.set_mode(mode, tx));

@@ -110,10 +110,14 @@ fn main() {
     local::on_change(move || redraw.lock().unwrap_or_else(|p| p.into_inner()).update(|_, _| {}));
     let has_tray = tray::install(&shared_settings, window.clone());
     let redraw = Mutex::new(window.clone());
-    updater::start(move || {
-        redraw.lock().unwrap_or_else(|p| p.into_inner()).update(|_, _| {});
-        tray::refresh_updates();
-    });
+    let quitter = Mutex::new(window.clone());
+    updater::start(
+        move || {
+            redraw.lock().unwrap_or_else(|p| p.into_inner()).update(|_, _| {});
+            tray::refresh_updates();
+        },
+        move || quitter.lock().unwrap_or_else(|p| p.into_inner()).quit(),
+    );
     let saved = shared_settings.lock().unwrap().clone();
     local::set_unload_after(saved.unload_after());
     let needs_setup = match saved.engine {

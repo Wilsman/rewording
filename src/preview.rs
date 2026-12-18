@@ -112,9 +112,21 @@ const SETTINGS_SCENES: &[(&str, fn(&mut SettingsUi))] = &[
         s.tour = Some(Step::Try);
     }),
     ("tour-done", |s| s.tour = Some(Step::Done)),
-    ("update-ready", |_| crate::updater::preview(crate::updater::Status::Ready { version: "0.3.1".into() })),
+    ("update-ready", |_| {
+        let notes = crate::updater::Notes {
+            url: "https://github.com/Wilsman/rewording/releases/tag/v0.3.1".into(),
+            items: vec![
+                "The bubble now stays open when you click away, scroll, type or switch windows.".into(),
+                "Esc no longer closes the bubble.".into(),
+                "Reword asks you to highlight the text again if it's gone.".into(),
+                "A fourth change that stays hidden.".into(),
+            ],
+        };
+        crate::updater::preview(crate::updater::Status::Ready { version: "0.3.1".into() }, Some(notes))
+    }),
+    ("update-restarting", |_| crate::updater::preview(crate::updater::Status::Restarting { version: "0.3.1".into() }, None)),
     ("update-downloading", |_| {
-        crate::updater::preview(crate::updater::Status::Downloading { version: "0.3.1".into(), done: 9_400_000, total: 25_500_000 })
+        crate::updater::preview(crate::updater::Status::Downloading { version: "0.3.1".into(), done: 9_400_000, total: 25_500_000 }, None)
     }),
 ];
 

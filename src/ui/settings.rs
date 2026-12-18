@@ -173,11 +173,11 @@ impl SettingsUi {
         self.save_soon(tx);
     }
 
-    /// Restart to update: installs the waiting update, starts it, and quits.
-    pub fn restart_to_update(&mut self, tx: &mut Tx) {
-        match updater::restart() {
-            Ok(()) => tx.quit(),
-            Err(error) => self.status = Some((error, true)),
+    /// Restart to update: the updater checks once more, installs the newest
+    /// update, starts it, and quits Rewording.
+    pub fn restart_to_update(&mut self) {
+        if let Err(error) = updater::restart() {
+            self.status = Some((error, true));
         }
     }
 
@@ -288,13 +288,30 @@ fn footer(k: &Kit) -> El {
         U::Available { version } => (format!("Version {version} is out"), false),
         U::Downloading { done, total, .. } => (format!("Downloading update {}%", local::percent(*done, *total)), false),
         U::Ready { version } => (format!("Version {version} is ready"), false),
+        U::Restarting { version } => (format!("Restarting into version {version}…"), false),
         U::Installed { version } => (format!("Version {version} starts next time"), false),
         U::Failed(error) => (error.clone(), true),
     };
+    // Like Hex: an update waiting is a state, not the window's main action,
+    // so a quiet button as wide as the sidebar, led by an accent dot.
+    let restart = |label: &'static str, busy: bool| {
+        let dot = k.c.text_accent;
+        Button::new(label)
+            .disabled(busy)
+            .label_with(move |font, ink| {
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(el().size(8.0, 8.0).radius(4.0).fill(dot).a11y_hidden())
+                    .child(text(label).font(font).color(ink))
+            })
+            .on_press(|s: &mut SettingsUi| s.restart_to_update())
+            .build(k)
+            .w_full()
+    };
     let button = match &status {
-        U::Ready { .. } => Some(
-            Button::new("Restart to update").on_press_tx(|s: &mut SettingsUi, tx: &mut Tx| s.restart_to_update(tx)).build(k),
-        ),
+        U::Ready { .. } => Some(restart("Restart to update", false)),
+        U::Restarting { .. } => Some(restart("Restarting…", true)),
         U::Available { .. } => Some(
             Button::new("Download update")
                 .variant(ButtonVariant::Outline)
@@ -324,7 +341,8 @@ fn footer(k: &Kit) -> El {
     col()
         .w_full()
         .gap(2.0)
-        .children(button.map(|b| row().px(6.0).pb(6.0).child(b)))
+        .children(button.map(|b| row().w_full().pb(if updater::notes().is_some() { 0.0 } else { 6.0 }).child(b)))
+        .children(release_notes(k))
         .child(
             row()
                 .w_full()
@@ -334,6 +352,34 @@ fn footer(k: &Kit) -> El {
                 .child(quit),
         )
         .child(line)
+}
+
+/// Under Restart to update, as in Hex: a Release notes link, then the
+/// release's first few changes.
+fn release_notes(k: &Kit) -> Option<El> {
+    const SHOWN: usize = 3;
+    let notes = updater::notes()?;
+    let url = notes.url.clone();
+    let link = row()
+        .px(6.0)
+        .py(2.0)
+        .self_start()
+        .radius(k.radius.sm)
+        .role("link")
+        .label("Release notes")
+        .hover(k.c.hover)
+        .press(k.c.pressed)
+        .focusable(true)
+        .on_press_tx(move |_: &mut SettingsUi, tx: &mut Tx| {
+            let _ = tx.open_url(&url);
+        })
+        .child(text("Release notes").font(k.ty.small).color(k.c.text_weak));
+    let items = notes
+        .items
+        .into_iter()
+        .take(SHOWN)
+        .map(|item| text(format!("· {item}")).font(k.ty.small).color(k.c.text_faint).truncate().px(6.0));
+    Some(col().w_full().mt(2.0).pb(6.0).gap(2.0).child(link).children(items))
 }
 
 fn nav_item(s: &SettingsUi, k: &Kit, pane: Pane) -> El {
