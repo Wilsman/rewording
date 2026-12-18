@@ -411,7 +411,7 @@ fn sidebar(s: &SettingsUi, k: &Kit) -> El {
     col()
         .w(200.0)
         .h_full()
-        .pt(12.0)
+        .pt(if cfg!(target_os = "macos") { 38.0 } else { 12.0 })
         .pb(10.0)
         .px(8.0)
         .gap(2.0)

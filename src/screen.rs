@@ -1,8 +1,11 @@
 //! Where popups go: from a point in physical desktop pixels (what Win32 and UI
 //! Automation report) to a rect in Rune's points, kept inside the work area.
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{POINT, RECT};
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+#[cfg(windows)]
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 
 use crate::automation::ScreenPoint;
@@ -23,12 +26,19 @@ impl PxRect {
 }
 
 /// Points to pixels on the primary display (the space Rune places overlays in).
+#[cfg(windows)]
 pub fn scale() -> f32 {
     let dpi = unsafe { GetDpiForSystem() };
     if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
 }
 
+#[cfg(not(windows))]
+pub fn scale() -> f32 {
+    1.0
+}
+
 /// The work area (screen minus taskbar) of the monitor nearest `point`.
+#[cfg(windows)]
 pub fn work_area(point: ScreenPoint) -> PxRect {
     let monitor = unsafe { MonitorFromPoint(POINT { x: point.x, y: point.y }, MONITOR_DEFAULTTONEAREST) };
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -38,6 +48,49 @@ pub fn work_area(point: ScreenPoint) -> PxRect {
     } else {
         PxRect { left: 0, top: 0, right: 1920, bottom: 1080 }
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn work_area(_point: ScreenPoint) -> PxRect {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+    }
+    let bounds = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
+        PxRect {
+            left: bounds.origin.x.round() as i32,
+            top: bounds.origin.y.round() as i32,
+            right: (bounds.origin.x + bounds.size.width).round() as i32,
+            bottom: (bounds.origin.y + bounds.size.height).round() as i32,
+        }
+    } else {
+        PxRect { left: 0, top: 0, right: 1920, bottom: 1080 }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn work_area(_point: ScreenPoint) -> PxRect {
+    PxRect { left: 0, top: 0, right: 1920, bottom: 1080 }
 }
 
 /// Where a popup of `size` points lands, and whether it sits above the text.

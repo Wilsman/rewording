@@ -512,6 +512,7 @@ impl Worker {
             b.summary_style = ai::SummaryStyle::default();
             b.opened_with = None;
             b.source = text;
+            b.read_target = bubble::ReadTarget::default();
         });
         place(&self.shared.bubble, at, bubble::SIZE, bubble::INSET);
         self.shared.bubble.show();

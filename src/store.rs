@@ -10,9 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{DEFAULT_HOTKEY, Engine, LEGACY_DEFAULT_MODEL, Mode, Settings};
 
+#[cfg(windows)]
 const KEYRING_SERVICE: &str = "dev.rewording.tauri-preview";
+#[cfg(windows)]
 const KEYRING_USER: &str = "openrouter-api-key";
+#[cfg(windows)]
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
 const RUN_VALUE: &str = "Rewording";
 /// Passed by the launch-at-login entry, so a start at login stays in the tray.
 pub const LOGIN_ARG: &str = "--login";
@@ -35,8 +39,32 @@ struct Stored {
     onboarded: Option<bool>,
 }
 
+#[cfg(windows)]
 fn app_data() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(PathBuf::from)
+}
+
+#[cfg(target_os = "macos")]
+fn app_data() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|dir| PathBuf::from(dir).join("Library").join("Application Support"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn app_data() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|dir| PathBuf::from(dir).join(".local").join("share")))
+}
+
+#[cfg(windows)]
+pub(crate) fn local_data() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn local_data() -> Option<PathBuf> {
+    app_data()
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -102,6 +130,16 @@ fn save_api_key(api_key: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(not(windows))]
+fn load_api_key() -> String {
+    env_value("OPENROUTER_API_KEY").unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn save_api_key(_api_key: &str) -> Result<(), String> {
+    Err("Credential Manager isn't available on this OS.".into())
+}
+
 pub fn load() -> Settings {
     let (stored, existing) = read_stored();
     let defaults = Settings::default();
@@ -163,6 +201,7 @@ pub fn save(settings: &Settings, key_changed: bool) -> Result<(), String> {
     set_login_item(settings.launch_at_login)
 }
 
+#[cfg(windows)]
 fn login_item_enabled() -> bool {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     RegKey::predef(HKEY_CURRENT_USER)
@@ -171,8 +210,14 @@ fn login_item_enabled() -> bool {
         .is_ok()
 }
 
+#[cfg(not(windows))]
+fn login_item_enabled() -> bool {
+    false
+}
+
 /// Entries saved before `LOGIN_ARG` existed start without it, so they gain it.
 /// Only an entry for this exe changes, so a copy run from elsewhere leaves it be.
+#[cfg(windows)]
 pub fn add_login_arg() {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let (Ok(exe), Ok(key)) = (std::env::current_exe(), RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY)) else { return };
@@ -184,6 +229,10 @@ pub fn add_login_arg() {
     }
 }
 
+#[cfg(not(windows))]
+pub fn add_login_arg() {}
+
+#[cfg(windows)]
 fn set_login_item(enabled: bool) -> Result<(), String> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
@@ -200,6 +249,11 @@ fn set_login_item(enabled: bool) -> Result<(), String> {
             Err(error) => Err(format!("Couldn't remove Rewording from startup apps: {error}")),
         }
     }
+}
+
+#[cfg(not(windows))]
+fn set_login_item(_enabled: bool) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(test)]

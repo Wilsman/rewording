@@ -191,6 +191,18 @@ creates the tag, and the Release workflow it starts sees the zip is already
 there and stops. This is the fast way: the first local build compiles
 llama.cpp into `target\dist`, and later ones reuse it.
 
+To add a macOS build to a release (Apple Silicon), run this on a Mac at the
+tagged commit, after the release exists (or as a draft):
+
+```bash
+./scripts/release-macos.sh            # build, test and package into dist/
+./scripts/release-macos.sh --upload   # upload rewording-macos-arm64.zip to the release
+```
+
+The Windows release stays the main release; the macOS zip is just another
+asset on it. `--upload` checks that HEAD is exactly the tag's commit and
+replaces an existing macOS asset if you rerun it.
+
 To keep it fast, leave `LIBCLANG_PATH` exactly as it was for the last build.
 Any change, even `\` to `/`, compiles llama.cpp again (3 to 5 min). The value the
 cache was built with is in

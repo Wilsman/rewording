@@ -3,7 +3,8 @@
 //! the model writes it. A summary can be written again in another style or
 //! turned into an answer, an answer can be looked up on the web, and any of
 //! them can draft a reply to the text, in a choice of styles, and reroll it.
-//! Read aloud speaks the highlighted text. Like the pill, it never takes focus.
+//! Read aloud speaks the highlighted text or the text in the box. Like the
+//! pill, it never takes focus.
 
 use std::sync::mpsc::Sender;
 
@@ -18,6 +19,8 @@ use crate::speech::{self, Speech};
 pub const SIZE: (f32, f32) = (440.0, 420.0);
 pub const INSET: f32 = 10.0;
 const BODY_MAX_H: f32 = 300.0;
+/// The read bar's height, taken from the body so the card still fits.
+const READ_BAR_H: f32 = 37.0;
 /// How far the dice tips each way while a reply is drafting, in radians.
 const SHAKE: f32 = 0.35;
 
@@ -47,6 +50,13 @@ pub enum Status {
     Failed(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReadTarget {
+    #[default]
+    Original,
+    Result,
+}
+
 pub struct Bubble {
     pub status: Status,
     pub insight: Option<Insight>,
@@ -57,12 +67,14 @@ pub struct Bubble {
     pub can_reword: bool,
     /// The explanation, kept while a suggested reply shows, to go back to.
     pub summary: Option<(Option<Insight>, String)>,
-    /// The style of the summary showing; each new bubble starts at Standard.
+    /// The style of the summary showing; each new bubble starts at Summary.
     pub summary_style: SummaryStyle,
     /// What the model opened the bubble with, kept once a chip replaces it.
     pub opened_with: Option<Insight>,
     /// The highlighted text, for a web search.
     pub source: String,
+    /// Which text Read aloud speaks: the original highlight or the box below.
+    pub read_target: ReadTarget,
     /// The last reply style picked; it sticks for later bubbles.
     pub style: ReplyStyle,
     /// While a reply drafts, which way the dice tips; the engine flips it.
@@ -83,6 +95,7 @@ impl Bubble {
             summary_style: SummaryStyle::default(),
             opened_with: None,
             source: String::new(),
+            read_target: ReadTarget::default(),
             style: ReplyStyle::default(),
             shake: None,
             jobs,
@@ -103,10 +116,12 @@ impl Bubble {
         self.insight == Some(Insight::Answer)
     }
 
-    /// What Read aloud speaks: the highlighted text, or its translation when
-    /// it isn't in English, the only language the voice speaks. None while the
-    /// translation is still being written.
+    /// What Read aloud speaks: either the box text or the original highlight
+    /// (falling back to the completed translation when the source isn't English).
     fn spoken(&self) -> Option<&str> {
+        if self.read_target == ReadTarget::Result {
+            return (self.status == Status::Done && !self.text.trim().is_empty()).then_some(&self.text);
+        }
         let (insight, text) = match &self.summary {
             Some((insight, text)) => (*insight, text),
             None => (self.insight, &self.text),
@@ -122,6 +137,24 @@ impl Bubble {
             speech::stop();
         } else if let Some(text) = self.spoken() {
             speech::speak(text.to_owned());
+        }
+    }
+
+    /// Changes which text Read aloud speaks without starting it.
+    fn select_read_target(&mut self, target: ReadTarget) {
+        self.read_target = target;
+    }
+
+    /// Reads the chosen text; picking the one already reading stops it.
+    fn pick_read_target(&mut self, target: ReadTarget) {
+        let stop = self.read_target == target && speech::state().is_on();
+        self.select_read_target(target);
+        if stop {
+            speech::stop();
+        } else if let Some(text) = self.spoken() {
+            speech::speak(text.to_owned());
+        } else {
+            speech::stop();
         }
     }
 
@@ -282,23 +315,56 @@ fn header(s: &Bubble, k: &Kit) -> El {
     )
 }
 
-/// Speaks the highlighted text, whatever the bubble says about it, or stops.
+/// Speaks the chosen text (original highlight or the box below), or stops.
 fn read_aloud(s: &Bubble, k: &Kit) -> El {
     let on = speech::state().is_on();
+    let target_label = match s.read_target {
+        ReadTarget::Original => "the highlighted text",
+        ReadTarget::Result => "this text",
+    };
     let help = match on {
         true => "Stop reading",
-        false if speech::is_downloaded() => "Read the highlighted text aloud",
-        false => "Read the highlighted text aloud. The first time downloads a 65 MB voice.",
+        false if speech::is_downloaded() => match s.read_target {
+            ReadTarget::Original => "Read the highlighted text aloud",
+            ReadTarget::Result => "Read this text aloud",
+        },
+        false => "Read aloud. The first time downloads a 65 MB voice.",
     };
     IconButton::new(if on { &STOP } else { &SPEAKER })
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Small)
-        .label(if on { "Stop reading" } else { "Read aloud" })
+        .label(if on { "Stop reading".to_owned() } else { format!("Read {target_label} aloud") })
         .help(help)
         .disabled(!on && s.spoken().is_none())
         .on_press(Bubble::read_aloud)
         .build(k)
         .key("read-aloud")
+}
+
+/// Lets the user choose whether Read aloud speaks the original highlight or the
+/// generated text shown above.
+fn read_bar(s: &Bubble, k: &Kit) -> El {
+    let result_label = s.insight.map_or("Result", Insight::label);
+    let source_on = s.read_target == ReadTarget::Original;
+    let result_on = s.read_target == ReadTarget::Result;
+    row()
+        .key("read-bar")
+        .w_full()
+        .px(14.0)
+        .py(6.0)
+        .gap(6.0)
+        .center_y()
+        .child(text("Read:").font(k.ty.small).color(k.c.text_faint))
+        .child(
+            chip(k, "read-original".into(), "Original", source_on)
+                .help("Read the highlighted text aloud")
+                .on_press(|s: &mut Bubble| s.pick_read_target(ReadTarget::Original)),
+        )
+        .child(
+            chip(k, "read-result".into(), result_label, result_on)
+                .help("Read the text in the box aloud")
+                .on_press(|s: &mut Bubble| s.pick_read_target(ReadTarget::Result)),
+        )
 }
 
 /// A line under the header while the voice downloads, or why it can't speak.
@@ -451,10 +517,15 @@ fn paragraph(k: &Kit, line: &str) -> El {
 
 pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
     let k = rune_theme_opencode::kit(cx.system_dark());
+    // A translation's original may not be English, the only language the voice
+    // speaks, so its Read aloud already falls back to the translation.
+    let read_bar_shown = s.status == Status::Done
+        && !s.text.trim().is_empty()
+        && s.insight != Some(Insight::Translation);
     let body = col()
         .key("body")
         .w_full()
-        .max_h(BODY_MAX_H)
+        .max_h(if read_bar_shown { BODY_MAX_H - READ_BAR_H } else { BODY_MAX_H })
         .px(14.0)
         .pb(14.0)
         .pt(2.0)
@@ -467,6 +538,9 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
         Some(Insight::Summary | Insight::Explanation | Insight::Translation | Insight::Answer) => top = top.child(summary_styles(s, k)),
         Some(Insight::Definition) | None => {}
     }
+    let footer = read_bar_shown.then(|| {
+        col().w_full().child(el().h(1.0).w_full().fill(k.c.border_weak)).child(read_bar(s, k))
+    });
     let card = k.elevate(
         col()
             .key("card")
@@ -478,7 +552,8 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
             .border(1.0, k.c.border_weak)
             .animate_layout()
             .child(top)
-            .child(body),
+            .child(body)
+            .children(footer),
         &k.elevation.overlay,
     );
     let stack = col().w_full().h_full().padding(INSET).hover_motion_within(Anim::INSTANT, Anim::INSTANT);
@@ -487,7 +562,7 @@ pub fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bubble, Status, group_digits, reading_label};
+    use super::{Bubble, ReadTarget, Status, group_digits, reading_label};
     use crate::ai::{Insight, SummaryStyle};
     use crate::engine::Job;
 
@@ -548,6 +623,22 @@ mod tests {
         bubble.insight = Some(Insight::Reply);
         bubble.text = "Danke!".into();
         assert_eq!(bubble.spoken(), Some("Good day"));
+    }
+
+    #[test]
+    fn reading_aloud_can_speak_the_box_text_instead_of_the_original() {
+        let mut bubble = Bubble::new(None);
+        bubble.source = "Full original paragraph.".into();
+        bubble.insight = Some(Insight::Summary);
+        bubble.text = "Short summary.".into();
+        bubble.status = Status::Streaming;
+        bubble.select_read_target(ReadTarget::Result);
+        assert_eq!(bubble.spoken(), None);
+        bubble.status = Status::Done;
+        assert_eq!(bubble.spoken(), Some("Short summary."));
+        bubble.select_read_target(ReadTarget::Original);
+        assert_eq!(bubble.spoken(), Some("Full original paragraph."));
+        assert_eq!(SummaryStyle::Standard.label(), "Summary");
     }
 
     #[test]

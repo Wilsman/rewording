@@ -467,7 +467,7 @@ impl SummaryStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Standard => "Standard",
+            Self::Standard => "Summary",
             Self::OneLine => "One line",
             Self::KeyPoints => "Key points",
             Self::Simple => "Simple",

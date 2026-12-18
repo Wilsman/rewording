@@ -123,7 +123,7 @@ pub fn models_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("REWORDING_MODEL_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Rewording").join("models"))
+    crate::store::local_data().map(|dir| dir.join("Rewording").join("models"))
 }
 
 fn model_path() -> Option<PathBuf> {

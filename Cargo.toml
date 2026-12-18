@@ -1,6 +1,6 @@
 [package]
 name = "rewording"
-version = "0.4.11"
+version = "0.4.12"
 description = "Highlight text, press one key: reword it in place or get a clean summary"
 edition = "2024"
 license = "MIT"
@@ -30,7 +30,7 @@ serde_json = "1"
 ureq = { version = "3.4", default-features = false, features = ["native-tls", "json"] }
 # OpenMP is off (it is a default feature): it imports VCOMP140.DLL, which the
 # installer doesn't ship. ggml's own threadpool does the work instead.
-llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["common", "vulkan"] }
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["common"] }
 sha2 = "0.10"
 # Read aloud: Phonon's own runtime, on the CPU so the graphics card stays free
 # for the model. `xn` is its tensor library, named here only to set its threads.
@@ -39,7 +39,14 @@ xn = "0.2.16"
 # Unpacks the release zip for in-app updates.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["common", "metal"] }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSPasteboard", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace", "libc", "std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSString", "NSURL", "std"] }
+
 [target.'cfg(windows)'.dependencies]
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["common", "vulkan"] }
 clipboard-win = "5.4.1"
 keyring = "4.1.5"
 winreg = "0.55.0"

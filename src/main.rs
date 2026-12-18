@@ -12,6 +12,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+#[cfg(windows)]
+mod automation;
+#[cfg(target_os = "macos")]
+#[path = "automation_macos.rs"]
+mod automation;
+#[cfg(not(any(windows, target_os = "macos")))]
+#[path = "automation_stub.rs"]
 mod automation;
 mod drag;
 mod engine;

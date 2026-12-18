@@ -129,6 +129,9 @@ fn off_reason(exe: &Path) -> Option<&'static str> {
     if cfg!(debug_assertions) {
         return Some("Development builds don't update themselves.");
     }
+    if !cfg!(windows) {
+        return Some("Automatic updates aren't available on this build yet.");
+    }
     let built_here = exe.components().any(|part| part.as_os_str().eq_ignore_ascii_case("target"));
     if built_here && std::env::var_os("REWORDING_UPDATE_URL").is_none() {
         return Some("Built from source: pull and rebuild to update.");
@@ -145,7 +148,7 @@ fn folder_writable(dir: &Path) -> bool {
 }
 
 fn updates_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Rewording").join("updates"))
+    crate::store::local_data().map(|dir| dir.join("Rewording").join("updates"))
 }
 
 /// Starts the update thread. `notify` runs whenever the status changes;
@@ -506,12 +509,16 @@ fn hand_over(relaunch: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn detach(command: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
 }
+
+#[cfg(not(windows))]
+fn detach(_command: &mut std::process::Command) {}
 
 /// Restart to update: the update thread checks once more, so a release that
 /// came out since the download is the one that starts, then hands it over
@@ -582,10 +589,12 @@ fn replace(source: &Path, target: &Path) -> Result<(), String> {
 }
 
 /// The installer's Apps & Features entry (installer/rewording.iss, its AppId).
+#[cfg(windows)]
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B6FA34A7-4D0D-4558-B64C-40AD36FF3CCA}_is1";
 
 /// Shows the new version in Apps & Features, as Hex does, when `exe` is the
 /// installed copy. A portable copy has no entry, or another folder's.
+#[cfg(windows)]
 fn follow_in_apps_and_features(exe: &Path, version: &str) {
     use winreg::{RegKey, enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE}};
     let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(UNINSTALL_KEY, KEY_READ | KEY_SET_VALUE) else { return };
@@ -596,7 +605,11 @@ fn follow_in_apps_and_features(exe: &Path, version: &str) {
     }
 }
 
+#[cfg(not(windows))]
+fn follow_in_apps_and_features(_exe: &Path, _version: &str) {}
+
 /// Waits, at most `limit`, for process `pid` to exit.
+#[cfg(windows)]
 fn wait_for(pid: u32, limit: Duration) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
@@ -607,6 +620,9 @@ fn wait_for(pid: u32, limit: Duration) {
         }
     }
 }
+
+#[cfg(not(windows))]
+fn wait_for(_pid: u32, _limit: Duration) {}
 
 #[cfg(test)]
 mod tests {
