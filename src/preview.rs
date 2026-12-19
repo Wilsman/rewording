@@ -90,6 +90,12 @@ const SETTINGS_SCENES: &[(&str, fn(&mut SettingsUi))] = &[
     }),
     ("model", |s| {
         local::set_status(ModelStatus::Ready);
+        crate::stats::preview();
+        s.pane = settings::Pane::Model;
+    }),
+    ("model-empty", |s| {
+        local::set_status(ModelStatus::Ready);
+        crate::stats::preview_empty();
         s.pane = settings::Pane::Model;
     }),
     ("playground", |s| {

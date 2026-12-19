@@ -466,7 +466,7 @@ pub(crate) fn card(k: &Kit, rows: Vec<El>) -> El {
     card
 }
 
-fn section(k: &Kit, label: &str, body: El) -> El {
+pub(crate) fn section(k: &Kit, label: &str, body: El) -> El {
     col()
         .w_full()
         .gap(8.0)
@@ -756,7 +756,13 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
     let body = match s.pane {
         Pane::General => general,
         Pane::Playground => vec![playground::card(s, k, true)],
-        Pane::Model => vec![model],
+        Pane::Model => {
+            let mut page = vec![model];
+            if s.engine == Engine::Local {
+                page.extend(crate::ui::model_stats::view(k));
+            }
+            page
+        }
     };
     let base = row()
         .w_full()

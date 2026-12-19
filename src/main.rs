@@ -27,6 +27,7 @@ mod models;
 mod preview;
 mod screen;
 mod speech;
+mod stats;
 mod store;
 mod targets;
 mod tray;
@@ -114,7 +115,11 @@ fn main() {
 
     // Settings shows the model's download and load progress.
     let redraw = Mutex::new(window.clone());
-    local::on_change(move || redraw.lock().unwrap_or_else(|p| p.into_inner()).update(|_, _| {}));
+    local::on_change(move || {
+        redraw.lock().unwrap_or_else(|p| p.into_inner()).update(|_, _| {});
+        // The tray offers to free the model only while it's loaded.
+        tray::refresh_model();
+    });
     let has_tray = tray::install(&shared_settings, window.clone());
     let redraw = Mutex::new(window.clone());
     let quitter = Mutex::new(window.clone());

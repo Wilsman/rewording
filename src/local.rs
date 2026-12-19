@@ -43,7 +43,7 @@ pub const MODEL: ModelFile = ModelFile {
 
 /// Selections longer than this many tokens are cut, with a note, rather than
 /// failing. About 6,000 words.
-const MAX_INPUT_TOKENS: usize = 8192;
+pub const MAX_INPUT_TOKENS: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
@@ -95,6 +95,13 @@ pub fn set_unload_after(after: Option<Duration>) {
     }
 }
 
+/// Frees the loaded model from memory now. The next request loads it again.
+pub fn unload_now() {
+    if let Some(worker) = WORKER.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        let _ = worker.send(Message::Unload);
+    }
+}
+
 fn unload_after() -> Option<Duration> {
     match UNLOAD_AFTER_SECS.load(Ordering::Acquire) {
         0 => None,
@@ -108,6 +115,13 @@ pub fn status() -> Status {
 
 pub fn set_status(status: Status) {
     *STATUS.lock().unwrap_or_else(|p| p.into_inner()) = status;
+    if let Some(notify) = NOTIFY.get() {
+        notify();
+    }
+}
+
+/// Asks Settings to redraw, for a change that isn't a status (a new entry in the history).
+pub fn notify() {
     if let Some(notify) = NOTIFY.get() {
         notify();
     }
@@ -154,6 +168,7 @@ pub fn start(download: bool) {
                 set_status(Status::Loading);
                 let started = Instant::now();
                 let local = Local::load(&path, !cfg!(debug_assertions))?;
+                crate::stats::record_load(started.elapsed().as_millis());
                 local.warm_up();
                 eprintln!("local: loaded and warmed in {} ms", started.elapsed().as_millis());
                 Ok(local)
@@ -182,7 +197,18 @@ pub fn start(download: bool) {
                         Err(_) => return,
                     },
                 };
-                let Message::Run(task) = message else { continue };
+                let task = match message {
+                    Message::Run(task) => task,
+                    Message::Unload => {
+                        if local.is_loaded() {
+                            local.unload();
+                            eprintln!("local: freed the model on request");
+                            set_status(Status::Unloaded);
+                        }
+                        continue;
+                    }
+                    Message::Recheck => continue,
+                };
                 // A request whose caller already gave up is skipped.
                 if task.stop.load(Ordering::Acquire) {
                     continue;
@@ -195,13 +221,19 @@ pub fn start(download: bool) {
                         return stop_worker(error);
                     }
                     eprintln!("local: reloaded in {} ms", started.elapsed().as_millis());
+                    crate::stats::record_load(started.elapsed().as_millis());
                     set_status(Status::Ready);
                 }
                 let result = local.generate(&task.prompt, task.max_tokens, task.whole, &mut |so_far| {
                     !task.stop.load(Ordering::Acquire) && task.events.send(Event::Text(so_far.to_owned())).is_ok()
                 });
+                if let Ok(reply) = &result {
+                    let timing = reply.timing;
+                    crate::stats::record_run(timing.prompt, timing.tokens, timing.first_ms, timing.gen_ms);
+                }
                 let _ = task.events.send(Event::Done(result));
                 last_used = Instant::now();
+                notify();
             }
         })
         .expect("spawn the model thread");
@@ -218,6 +250,8 @@ enum Message {
     Run(Task),
     /// The idle time changed; look at it again.
     Recheck,
+    /// Free the model now (the tray's menu). A request already running finishes first.
+    Unload,
 }
 
 struct Task {
@@ -238,6 +272,18 @@ enum Event {
 pub struct Reply {
     pub text: String,
     pub complete: bool,
+    pub timing: Timing,
+}
+
+/// How a reply went, for the Model page's history.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Timing {
+    /// Tokens read and tokens written.
+    pub prompt: usize,
+    pub tokens: usize,
+    /// Reading the prompt, until the first word could be written.
+    pub first_ms: u128,
+    pub gen_ms: u128,
 }
 
 /// Runs one request on the model thread and waits for it. `on_piece` gets the
@@ -570,7 +616,8 @@ impl Local {
             tokens.len(),
             generated as f64 * 1000.0 / gen_ms as f64
         );
-        Ok(Reply { text: output, complete: ended && !cut })
+        let timing = Timing { prompt: tokens.len(), tokens: generated, first_ms: prefill_ms, gen_ms };
+        Ok(Reply { text: output, complete: ended && !cut, timing })
     }
 }
 
