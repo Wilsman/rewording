@@ -586,9 +586,15 @@ pub(crate) fn model_row(k: &Kit) -> El {
 }
 
 fn local_card(k: &Kit, engine_select: El, unload_select: El) -> El {
+    let free_now = Button::new("Free from memory")
+        .variant(ButtonVariant::Outline)
+        .disabled(local::status() != Status::Ready)
+        .on_press(|_: &mut SettingsUi| local::unload_now())
+        .build(k);
     card(k, vec![
         setting(k, "Runs on", Some("Your PC needs no key. OpenRouter runs bigger models online."), engine_select),
         model_row(k),
+        setting(k, "Free memory now", Some("Unloads the model from your graphics card. The next request loads it again."), free_now),
         setting(
             k,
             "Free memory when unused",
