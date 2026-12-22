@@ -82,7 +82,7 @@ const KEEP_RULE: &str = "Keep URLs, email addresses, @mentions, #channels, emoji
 fn instruction(mode: Mode, custom_prompt: &str) -> &str {
     match mode {
         Mode::Rewrite => {
-            "Rewrite the text into correct, natural English: fix spelling, grammar, punctuation, and word-choice mistakes and smooth out awkward phrasing, keeping the meaning, the facts, and the writer's voice. If the text is already good, change as little as possible."
+            "Fix the text so it is clear and easy to follow, in the language it is written in and the same casual or formal tone. Correct all spelling, grammar, and punctuation, and rephrase clumsy, repetitive, or confusing parts so a stranger would understand exactly what is meant, instead of keeping them word for word. Keep contractions, and every point, including doubts like \"maybe\", and add nothing new. If a sentence already reads well, leave it as it is.\nFor example, \"they should keep fog in the game, its so good when it works for you but then its really annoying when it does it to you and you cant see\" becomes \"They should keep fog in the game. It's so good when you can use it to your advantage, but really annoying when you're the one who can't see.\""
         }
         Mode::Proofread => {
             "Proofread the text. Fix spelling, grammar, punctuation, and capitalization only. Keep the wording, tone, and formatting otherwise unchanged."
