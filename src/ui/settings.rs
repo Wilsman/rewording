@@ -20,6 +20,8 @@ use crate::updater;
 
 pub const SIZE: (f32, f32) = (780.0, 600.0);
 const SAVE_AFTER: f64 = 0.6;
+/// The public source repository, opened from the sidebar's GitHub button.
+const REPO_PAGE: &str = "https://github.com/Wilsman/rewording";
 
 pub struct SettingsUi {
     pub saved: Arc<Mutex<Settings>>,
@@ -337,12 +339,20 @@ fn footer(k: &Kit) -> El {
             .focusable(true)
             .on_press(|_: &mut SettingsUi| updater::check_now());
     }
+    let repo = Button::new("GitHub repo")
+        .variant(ButtonVariant::GhostMuted)
+        .help("Open the project's source code on GitHub")
+        .on_press_tx(|_: &mut SettingsUi, tx: &mut Tx| {
+            let _ = tx.open_url(REPO_PAGE);
+        })
+        .build(k);
     let quit = Button::new("Quit").variant(ButtonVariant::GhostMuted).on_press_tx(|_: &mut SettingsUi, tx: &mut Tx| tx.quit()).build(k);
     col()
         .w_full()
         .gap(2.0)
         .children(button.map(|b| row().w_full().pb(if updater::notes().is_some() { 0.0 } else { 6.0 }).child(b)))
         .children(release_notes(k))
+        .child(row().w_full().px(6.0).pb(4.0).child(repo))
         .child(
             row()
                 .w_full()
