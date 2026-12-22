@@ -170,6 +170,7 @@ fn bench(model: Option<String>) {
             text,
             format: models::OutputFormat::PlainText,
             venue: models::Venue::Chat,
+            avoid: None,
         });
         let outcome = match &result {
             Ok(output) => format!("ok, {} chars", output.chars().count()),
@@ -226,7 +227,7 @@ fn local_bench() {
         (models::Mode::Rewrite, models::Venue::Document, "we need to do three things before launch first fix the login bug then update the pricing page and finally email the 40 beta users about the new plan"),
     ];
     for (mode, venue, text) in samples {
-        let request = ai::RewriteRequest { engine: Engine::Local, api_key: "", model: "", mode, custom_prompt: "", text, format: models::OutputFormat::PlainText, venue };
+        let request = ai::RewriteRequest { engine: Engine::Local, api_key: "", model: "", mode, custom_prompt: "", text, format: models::OutputFormat::PlainText, venue, avoid: None };
         let started = std::time::Instant::now();
         let reply = ai::rewrite(&request);
         println!("--- {} {} ms\n{}", mode.label(), started.elapsed().as_millis(), reply.unwrap_or_else(|e| e));
@@ -340,7 +341,7 @@ fn local_bench() {
     let started = std::time::Instant::now();
     report("explain over 8,192 tokens (cut)", started, ai::explain(Engine::Local, "", "", &words_12000, None, |_| true));
     fn long(mode: models::Mode, text: &str) -> ai::RewriteRequest<'_> {
-        ai::RewriteRequest { engine: Engine::Local, api_key: "", model: "", mode, custom_prompt: "", text, format: models::OutputFormat::PlainText, venue: models::Venue::Unknown }
+        ai::RewriteRequest { engine: Engine::Local, api_key: "", model: "", mode, custom_prompt: "", text, format: models::OutputFormat::PlainText, venue: models::Venue::Unknown, avoid: None }
     }
     let started = std::time::Instant::now();
     report("rewrite over 12,000 chars", started, ai::rewrite(&long(models::Mode::Rewrite, &words_12000)));

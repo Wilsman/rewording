@@ -5,11 +5,13 @@
 
 use std::sync::mpsc::Sender;
 
-use rune::{Anim, Cursor, Cx, El, col, el, row, spacer, text};
+use rune::{Anim, Cursor, Cx, El, col, el, icon, row, spacer, text};
 use rune_kit::{Kit, Spinner};
 
 use crate::engine::{Choice, Job};
 use crate::models::Mode;
+
+use super::DICE;
 
 /// The overlay's size in points; the pill itself is as wide as its content.
 pub const SIZE: (f32, f32) = (830.0, 64.0);
@@ -62,13 +64,21 @@ fn chip(k: &Kit, s: &Pill, choice: Choice, label: &'static str) -> El {
         .cursor(Cursor::Pointer);
     if current {
         chip = chip.fill(k.c.surface_raised_hover).checked(true);
+        if !pending && choice != Choice::Original {
+            chip = chip.help("Click again for another version");
+        }
     } else {
         chip = chip.hover(k.c.hover);
     }
     if pending {
         chip = chip.child(Spinner::new().size(12.0).build(k));
     }
-    chip.child(text(label).font(k.ty.ui_medium).color(ink))
+    let mut words = row().gap(4.0).center_y().child(text(label).font(k.ty.ui_medium).color(ink));
+    // The chosen mode takes its dice, so a click on it asks for another try.
+    if current && !pending && choice != Choice::Original {
+        words = words.child(icon(&DICE, 11.0).color(k.c.text_weak));
+    }
+    chip.child(words)
         .on_press(move |s: &mut Pill| {
             if !matches!(s.phase, Phase::Ready { pending: Some(_), .. }) {
                 s.send(Job::Swap(choice));

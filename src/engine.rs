@@ -388,6 +388,7 @@ impl Worker {
             text: &text,
             format,
             venue,
+            avoid: None,
         })
         .and_then(|output| {
             if CANCELLED.swap(false, Ordering::AcqRel) {
@@ -432,14 +433,17 @@ impl Worker {
 
     fn swap(&mut self, choice: Choice) {
         let Some(session) = self.session.as_mut() else { return };
-        if session.choice == choice {
+        // Picking the mode already showing asks for another rewrite in it.
+        let reroll = session.choice == choice;
+        if reroll && choice == Choice::Original {
             return;
         }
         let from = session.choice;
         CANCELLED.store(false, Ordering::Release);
         self.shared.pill.update(move |pill, _| pill.phase = Phase::Ready { current: from, pending: Some(choice) });
         let settings = settings(&self.shared);
-        let replacement = match (session.cache.get(&choice), choice) {
+        let cached = if reroll { None } else { session.cache.get(&choice) };
+        let replacement = match (cached, choice) {
             (Some(text), _) => Ok(text.clone()),
             (None, Choice::Original) => Ok(session.original.clone()),
             (None, Choice::Mode(mode)) => ai::rewrite(&RewriteRequest {
@@ -451,6 +455,7 @@ impl Worker {
                 text: &session.original,
                 format: session.format,
                 venue: session.venue,
+                avoid: reroll.then_some(session.current.as_str()),
             }),
         };
         let replacement = match replacement {

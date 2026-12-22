@@ -15,6 +15,8 @@ use crate::ai::{Insight, ReplyStyle, SummaryStyle};
 use crate::engine::Job;
 use crate::speech::{self, Speech};
 
+use super::DICE;
+
 /// The overlay's size in points; the card grows to its content inside it.
 pub const SIZE: (f32, f32) = (440.0, 420.0);
 pub const INSET: f32 = 10.0;
@@ -23,12 +25,6 @@ const BODY_MAX_H: f32 = 300.0;
 const READ_BAR_H: f32 = 37.0;
 /// How far the dice tips each way while a reply is drafting, in radians.
 const SHAKE: f32 = 0.35;
-
-static DICE: Icon = Icon {
-    name: "rewording-dice",
-    view: 16.0,
-    body: r#"<rect x="2.5" y="2.5" width="11" height="11" rx="2.5" stroke="currentColor" fill="none"/><circle cx="5.6" cy="5.6" r="1.1" fill="currentColor"/><circle cx="8" cy="8" r="1.1" fill="currentColor"/><circle cx="10.4" cy="10.4" r="1.1" fill="currentColor"/>"#,
-};
 
 static SPEAKER: Icon = Icon {
     name: "rewording-speaker",
