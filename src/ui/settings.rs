@@ -17,6 +17,7 @@ use crate::models::{Engine, FAST_MODEL, Mode, Settings};
 use crate::ui::playground::{self, Playground};
 use crate::ui::tour::{self, Step};
 use crate::updater;
+use crate::voice;
 
 pub const SIZE: (f32, f32) = (780.0, 600.0);
 const SAVE_AFTER: f64 = 0.6;
@@ -41,6 +42,7 @@ pub struct SettingsUi {
     restore_clipboard: bool,
     summarize_outside_inputs: bool,
     show_switcher: bool,
+    pub learn_voice: bool,
     pub unload_idle_minutes: u32,
     unload_open: bool,
     save_due: Option<f64>,
@@ -70,6 +72,7 @@ impl SettingsUi {
             restore_clipboard: s.restore_clipboard,
             summarize_outside_inputs: s.summarize_outside_inputs,
             show_switcher: s.show_switcher,
+            learn_voice: s.learn_voice,
             unload_idle_minutes: s.unload_idle_minutes,
             unload_open: false,
             save_due: None,
@@ -96,6 +99,7 @@ impl SettingsUi {
             restore_clipboard: self.restore_clipboard,
             summarize_outside_inputs: self.summarize_outside_inputs,
             show_switcher: self.show_switcher,
+            learn_voice: self.learn_voice,
             unload_idle_minutes: self.unload_idle_minutes,
             onboarded: self.onboarded,
         }
@@ -614,6 +618,59 @@ fn local_card(k: &Kit, engine_select: El, unload_select: El) -> El {
     ])
 }
 
+/// The switch for learning the writer's own words, and the words so far.
+fn voice_card(s: &SettingsUi, k: &Kit) -> El {
+    let mut rows = vec![setting(
+        k,
+        "Learn how I write",
+        Some("Keeps your own words when a rewrite would swap them out. Only those words are saved, on this PC, never your messages."),
+        toggle(k, "voice", s.learn_voice, "Learn how I write", |s| s.learn_voice ^= true),
+    )];
+    if s.learn_voice {
+        let words = voice::learned();
+        let british = voice::british();
+        let note = match (words.is_empty(), british) {
+            (true, false) => "Nothing learned yet. A word is kept once rewrites have swapped it out twice.",
+            (true, true) => "Keeps your British spelling.",
+            (false, false) => "Click a word to stop keeping it.",
+            (false, true) => "Keeps British spelling and these words. Click one to remove it.",
+        };
+        let forget = (!words.is_empty() || british).then(|| {
+            Button::new("Forget all").variant(ButtonVariant::GhostMuted).on_press(|_: &mut SettingsUi| voice::forget_all()).build(k)
+        });
+        let mut learned = col().w_full().px(16.0).py(10.0).gap(8.0).child(
+            row()
+                .w_full()
+                .gap(16.0)
+                .center_y()
+                .child(text(note).font(k.ty.text_xsmall).color(k.c.text_weak).wrap().grow(1.0))
+                .children(forget),
+        );
+        if !words.is_empty() {
+            learned = learned.child(row().w_full().flex_wrap().gap(6.0).children(words.into_iter().map(|word| word_chip(k, word))));
+        }
+        rows.push(learned);
+    }
+    card(k, rows)
+}
+
+fn word_chip(k: &Kit, word: String) -> El {
+    row()
+        .key(format!("word-{word}"))
+        .h(24.0)
+        .px(8.0)
+        .center_y()
+        .radius(k.radius.sm)
+        .border(1.0, k.c.border_weak)
+        .hover(k.c.hover)
+        .press(k.c.pressed)
+        .role("button")
+        .label(format!("Stop keeping {word}"))
+        .focusable(true)
+        .child(text(word.clone()).font(k.ty.small).color(k.c.text_strong))
+        .on_press(move |_: &mut SettingsUi| voice::remove(&word))
+}
+
 pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
     let k = rune_theme_opencode::kit(cx.system_dark());
     let mut layer = Vec::new();
@@ -767,6 +824,7 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
     let general = vec![
         status_card(s, k),
         card(k, basics),
+        section(k, "Your style", voice_card(s, k)),
         section(k, "Behaviour", behaviour),
     ];
     let body = match s.pane {

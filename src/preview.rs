@@ -103,6 +103,16 @@ const SETTINGS_SCENES: &[(&str, fn(&mut SettingsUi))] = &[
         s.pane = settings::Pane::Playground;
         s.practiced(Practice::Reword);
     }),
+    ("voice", |s| {
+        local::set_status(ModelStatus::Ready);
+        crate::voice::preview(&["cheers", "class", "fussed", "loads", "minted", "proper", "reckon", "tbf", "tbh"]);
+        s.learn_voice = true;
+    }),
+    ("voice-empty", |s| {
+        local::set_status(ModelStatus::Ready);
+        crate::voice::preview(&[]);
+        s.learn_voice = true;
+    }),
     ("tour-welcome", |s| s.tour = Some(Step::Welcome)),
     ("tour-setup", |s| {
         local::set_status(ModelStatus::Downloading { done: 1_320_000_000, total: local::MODEL.size });

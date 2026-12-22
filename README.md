@@ -92,6 +92,13 @@ when the title has an email address in it.
   email keeps greetings and sign-offs, and code tools keep identifiers and
   backticks. URLs, @mentions, numbers and names are never touched. Markdown is
   used only where the app renders it.
+- **Can learn how you write.** With Settings > Learn how I write (off by
+  default), Rewrite and Longer keep your own words. When Rewrite swaps a word of
+  yours for another ("tbh" for "to be honest") in two different messages, it's
+  kept from then on, and British spelling is noticed the same way. Typos and
+  names don't count. Only the words and how often they came up are saved, in
+  `%LOCALAPPDATA%\Rewording\voice.json`, never your messages. Settings lists
+  them; click one to stop keeping it.
 - **Never pastes into the wrong window.** If you've moved to another window
   when the reply arrives, the result goes on your clipboard instead.
 

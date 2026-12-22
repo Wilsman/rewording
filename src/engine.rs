@@ -22,6 +22,7 @@ use crate::targets;
 use crate::ui::bubble::{self, Bubble};
 use crate::ui::pill::{self, Phase, Pill};
 use crate::ui::settings::SettingsUi;
+use crate::voice;
 
 /// A version the switcher can put in place of the selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -389,6 +390,7 @@ impl Worker {
             format,
             venue,
             avoid: None,
+            voice: own_voice(&settings, mode, &text),
         })
         .and_then(|output| {
             if CANCELLED.swap(false, Ordering::AcqRel) {
@@ -413,6 +415,9 @@ impl Worker {
                 false,
             ),
             Ok((output, true)) => {
+                if settings.learn_voice && mode == Mode::Rewrite && !practice {
+                    voice::observe(&text, &output);
+                }
                 let choice = Choice::Mode(mode);
                 let mut cache = HashMap::new();
                 cache.insert(choice, output.clone());
@@ -456,6 +461,7 @@ impl Worker {
                 format: session.format,
                 venue: session.venue,
                 avoid: reroll.then_some(session.current.as_str()),
+                voice: own_voice(&settings, mode, &session.original),
             }),
         };
         let replacement = match replacement {
@@ -467,6 +473,9 @@ impl Worker {
                 return;
             }
         };
+        if settings.learn_voice && choice == Choice::Mode(Mode::Rewrite) && !session.practice {
+            voice::observe(&session.original, &replacement);
+        }
         session.cache.insert(choice, replacement.clone());
         // The pill may have been dismissed while the model worked.
         if self.popups.lock().unwrap().pill.is_none() {
@@ -653,6 +662,13 @@ fn shake_dice(overlay: OverlayHandle<Bubble>, live: Arc<AtomicU64>, generation: 
             }
         });
     });
+}
+
+/// The writer's own words to keep, for the actions that should still sound like
+/// them. Friendlier, Professional and the rest change the tone on purpose, and
+/// told to keep words, the on-device model hardly shortens anything.
+fn own_voice(settings: &Settings, mode: Mode, text: &str) -> Option<String> {
+    (settings.learn_voice && matches!(mode, Mode::Rewrite | Mode::Expand)).then(|| voice::rule(text)).flatten()
 }
 
 fn engine_name(settings: &Settings) -> &str {

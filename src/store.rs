@@ -35,6 +35,7 @@ struct Stored {
     summarize_outside_inputs: Option<bool>,
     #[serde(alias = "showQuickSwitcher")]
     show_switcher: Option<bool>,
+    learn_voice: Option<bool>,
     unload_idle_minutes: Option<u32>,
     onboarded: Option<bool>,
 }
@@ -167,6 +168,7 @@ pub fn load() -> Settings {
         restore_clipboard: stored.restore_clipboard.unwrap_or(defaults.restore_clipboard),
         summarize_outside_inputs: stored.summarize_outside_inputs.unwrap_or(defaults.summarize_outside_inputs),
         show_switcher: stored.show_switcher.unwrap_or(defaults.show_switcher),
+        learn_voice: stored.learn_voice.unwrap_or(defaults.learn_voice),
         // At most a day, like Hex.
         unload_idle_minutes: stored.unload_idle_minutes.unwrap_or(defaults.unload_idle_minutes).min(24 * 60),
         // An existing install skips the tour; REWORDING_TOUR=1 shows it again.
@@ -193,6 +195,7 @@ pub fn save(settings: &Settings, key_changed: bool) -> Result<(), String> {
         restore_clipboard: Some(settings.restore_clipboard),
         summarize_outside_inputs: Some(settings.summarize_outside_inputs),
         show_switcher: Some(settings.show_switcher),
+        learn_voice: Some(settings.learn_voice),
         unload_idle_minutes: Some(settings.unload_idle_minutes),
         onboarded: Some(settings.onboarded),
     };

@@ -134,6 +134,8 @@ pub struct Settings {
     pub restore_clipboard: bool,
     pub summarize_outside_inputs: bool,
     pub show_switcher: bool,
+    /// Keep the writer's own words in rewrites, learned from earlier ones.
+    pub learn_voice: bool,
     /// Minutes the on-device model may sit unused before it's freed; 0 keeps it loaded.
     pub unload_idle_minutes: u32,
     /// The first-run tour was finished or skipped.
@@ -166,6 +168,7 @@ impl Default for Settings {
             restore_clipboard: true,
             summarize_outside_inputs: true,
             show_switcher: true,
+            learn_voice: false,
             unload_idle_minutes: 0,
             onboarded: false,
         }
