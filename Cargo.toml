@@ -1,6 +1,6 @@
 [package]
 name = "rewording"
-version = "0.4.12"
+version = "0.4.13"
 description = "Highlight text, press one key: reword it in place or get a clean summary"
 edition = "2024"
 license = "MIT"
