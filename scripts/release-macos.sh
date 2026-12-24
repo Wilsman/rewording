@@ -69,7 +69,10 @@ export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=rewording --remap-path
 export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$PWD=rewording -ffile-prefix-map=$HOME=home"
 export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$PWD=rewording -ffile-prefix-map=$HOME=home"
 
-time cargo build --release
+# Tests can't use panic=abort dependencies and would build them all again, so
+# dependencies are built to unwind and only the exe gets Cargo.toml's abort.
+export CARGO_PROFILE_RELEASE_PANIC=unwind
+time cargo rustc --release --bin rewording -- -C panic=abort
 cargo test --release --quiet
 
 exe="$target/release/rewording"

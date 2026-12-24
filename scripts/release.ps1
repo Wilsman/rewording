@@ -65,10 +65,14 @@ $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$($env:CARGO
 $env:LLAMA_STATIC_CRT = '1'
 $env:CMAKE_MSVC_RUNTIME_LIBRARY = 'MultiThreaded'
 
+# Tests can't use panic=abort dependencies and would build them all again, so
+# dependencies are built to unwind and only the exe gets Cargo.toml's abort.
+$env:CARGO_PROFILE_RELEASE_PANIC = 'unwind'
+
 # A fresh llama.cpp build sometimes fails at vulkan-shaders-gen (MSB8066);
 # running it again gets past it.
 foreach ($attempt in 1..3) {
-    cargo build --release
+    cargo rustc --release --bin rewording -- -C panic=abort
     if ($LASTEXITCODE -eq 0) { break }
     if ($attempt -eq 3) { throw 'cargo build failed' }
 }

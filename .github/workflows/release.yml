@@ -9,11 +9,17 @@
 # Apple Silicon zip is built alongside and then added to the same release. It
 # never publishes a release of its own, so it can't make a Mac-only release the
 # latest one the Windows updater looks at.
+#
+# Twice a week it builds main without publishing anything, to keep the caches
+# release builds read: GitHub drops them after 7 unused days, and a new Rust
+# version makes them useless. By hand, give "main" as the tag to do the same.
 name: Release
 
 on:
   push:
     tags: ['v*.*.*']
+  schedule:
+    - cron: '23 4 * * 1,4'
   workflow_dispatch:
     inputs:
       tag:
@@ -71,6 +77,7 @@ jobs:
       # Cargo's built-in git took 15 minutes to clone Rune on this runner; the
       # git command takes seconds.
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      VULKAN_SDK: C:\VulkanSDK\1.4.363.0
     steps:
       - uses: actions/checkout@v7
         with:
@@ -78,12 +85,38 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install the Vulkan SDK
-        uses: jakoch/install-vulkan-sdk-action@v1.8.1
+      # Only what llama.cpp's build uses, about 5 MB. Installed directly because
+      # install-vulkan-sdk-action idles for over two minutes after a download.
+      - uses: actions/cache/restore@v6
+        id: vulkan
         with:
-          vulkan_version: 1.4.363.0
-          cache: true
-          stripdown: true
+          path: |
+            C:\VulkanSDK\1.4.363.0\Bin\glslc.exe
+            C:\VulkanSDK\1.4.363.0\Include
+            C:\VulkanSDK\1.4.363.0\Lib\vulkan-1.lib
+            C:\VulkanSDK\1.4.363.0\Lib\cmake
+          key: vulkan-min-1.4.363.0
+
+      - name: Install the Vulkan SDK
+        if: steps.vulkan.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $setup = "$env:RUNNER_TEMP\vulkan.exe"
+          curl.exe -fsSL --retry 3 -o $setup https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/vulkansdk-windows-X64-1.4.363.0.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Downloading the Vulkan SDK failed' }
+          if ((Get-FileHash $setup).Hash -ne '94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141') { throw "The Vulkan SDK's SHA-256 doesn't match" }
+          $install = Start-Process $setup -Wait -PassThru -ArgumentList "--root $env:VULKAN_SDK --accept-licenses --default-answer --confirm-command install"
+          if ($install.ExitCode -ne 0 -or -not (Test-Path "$env:VULKAN_SDK\Bin\glslc.exe")) { throw 'Installing the Vulkan SDK failed' }
+
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.vulkan.outputs.cache-hit != 'true'
+        with:
+          path: |
+            C:\VulkanSDK\1.4.363.0\Bin\glslc.exe
+            C:\VulkanSDK\1.4.363.0\Include
+            C:\VulkanSDK\1.4.363.0\Lib\vulkan-1.lib
+            C:\VulkanSDK\1.4.363.0\Lib\cmake
+          key: vulkan-min-1.4.363.0
 
       - name: Check the tag matches Cargo.toml
         if: startsWith(env.TAG, 'v')
@@ -91,6 +124,16 @@ jobs:
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ($env:TAG -ne "v$version") { throw "Tag $env:TAG doesn't match Cargo.toml's version $version" }
+
+      # The Rust version and Cargo.lock without the app's own entry, whose version
+      # changes every release. A new Rust rebuilds everything, so never mix them.
+      - id: key
+        shell: bash
+        run: |
+          rust=$(rustc -vV | git hash-object --stdin | cut -c1-12)
+          deps=$(tr -d '\r' < Cargo.lock | sed '/^name = "rewording"$/,/^$/d' | git hash-object --stdin)
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "full=$rust-$deps" >> "$GITHUB_OUTPUT"
 
       # release.ps1 builds with its own cargo cache in target\dist; llama.cpp
       # and its Vulkan shaders take most of the build, so keep it between runs.
@@ -100,8 +143,8 @@ jobs:
         id: cache
         with:
           path: target/dist
-          key: dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: dist-${{ runner.os }}-
+          key: dist-${{ runner.os }}-${{ steps.key.outputs.full }}
+          restore-keys: dist-${{ runner.os }}-${{ steps.key.outputs.rust }}-
 
       - name: Install Inno Setup
         shell: pwsh
@@ -172,14 +215,24 @@ jobs:
             exit 1
           fi
 
+      # The Rust version and Cargo.lock without the app's own entry, whose version
+      # changes every release. A new Rust rebuilds everything, so never mix them.
+      - id: key
+        shell: bash
+        run: |
+          rust=$(rustc -vV | git hash-object --stdin | cut -c1-12)
+          deps=$(tr -d '\r' < Cargo.lock | sed '/^name = "rewording"$/,/^$/d' | git hash-object --stdin)
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "full=$rust-$deps" >> "$GITHUB_OUTPUT"
+
       # release-macos.sh builds in target/macos-dist; llama.cpp is most of it,
       # so keep it between runs. Saved only on main, as for Windows.
       - uses: actions/cache/restore@v6
         id: cache
         with:
           path: target/macos-dist
-          key: macos-dist-${{ hashFiles('Cargo.lock') }}
-          restore-keys: macos-dist-
+          key: macos-dist-${{ steps.key.outputs.full }}
+          restore-keys: macos-dist-${{ steps.key.outputs.rust }}-
 
       - name: Build and test
         run: ./scripts/release-macos.sh
@@ -200,7 +253,7 @@ jobs:
   # or unpublish it. This only ever adds an asset to a release that already exists.
   macos-upload:
     needs: [windows, macos]
-    if: always() && needs.macos.result == 'success'
+    if: always() && needs.macos.result == 'success' && startsWith(inputs.tag || github.ref_name, 'v')
     runs-on: ubuntu-latest
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
