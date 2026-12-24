@@ -5,8 +5,8 @@
 # The zip and installer go up while the release is still a draft, and the release is
 # published after, so the updater never sees a release without its zip.
 #
-# Windows stays the main release. When the release has no macOS asset yet, a
-# later job builds the Apple Silicon zip and adds it to the same release. It
+# Windows stays the main release. When the release has no macOS asset yet, its
+# Apple Silicon zip is built alongside and then added to the same release. It
 # never publishes a release of its own, so it can't make a Mac-only release the
 # latest one the Windows updater looks at.
 name: Release
@@ -68,6 +68,9 @@ jobs:
       TAG: ${{ inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      # Cargo's built-in git took 15 minutes to clone Rune on this runner; the
+      # git command takes seconds.
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -91,7 +94,10 @@ jobs:
 
       # release.ps1 builds with its own cargo cache in target\dist; llama.cpp
       # and its Vulkan shaders take most of the build, so keep it between runs.
-      - uses: actions/cache@v6
+      # Only runs on main save it: other tags can't read a tag's cache, and it
+      # would push main's out of the repo's 10 GB.
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: target/dist
           key: dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
@@ -108,6 +114,12 @@ jobs:
       - name: Build, test and check
         shell: pwsh
         run: ./scripts/release.ps1
+
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: target/dist
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@v7
         with:
@@ -135,17 +147,15 @@ jobs:
           gh release edit $env:TAG --draft=false
           if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }
 
-  # Adds the Apple Silicon build to the release Windows made. It runs after
-  # windows, so a macOS problem can't hold up or unpublish the Windows release,
-  # and it only ever adds an asset to a release that already exists.
+  # Builds the Apple Silicon zip at the same time as Windows; macos-upload adds
+  # it to the release.
   macos:
-    needs: [check, windows]
-    if: always() && needs.check.result == 'success' && needs.check.outputs.macos != 'true'
+    needs: check
+    if: needs.check.outputs.macos != 'true'
     runs-on: macos-latest
     timeout-minutes: 90
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -163,18 +173,49 @@ jobs:
           fi
 
       # release-macos.sh builds in target/macos-dist; llama.cpp is most of it,
-      # so keep it between runs.
-      - uses: actions/cache@v6
+      # so keep it between runs. Saved only on main, as for Windows.
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: target/macos-dist
           key: macos-dist-${{ hashFiles('Cargo.lock') }}
           restore-keys: macos-dist-
 
-      - name: Build, test and add to the release
+      - name: Build and test
+        run: ./scripts/release-macos.sh
+
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: target/macos-dist
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rewording-macos-arm64
+          path: dist/rewording-macos-arm64.zip
+          if-no-files-found: error
+
+  # Waits for windows, which makes the release, so a macOS problem can't hold up
+  # or unpublish it. This only ever adds an asset to a release that already exists.
+  macos-upload:
+    needs: [windows, macos]
+    if: always() && needs.macos.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: rewording-macos-arm64
+
+      - name: Add to the release
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             echo "There's no release for $TAG yet, so there's nothing to add a macOS build to." >&2
             echo "Windows publishes the release; rerun this workflow once it exists." >&2
             exit 1
           fi
-          ./scripts/release-macos.sh --upload
+          gh release upload "$TAG" rewording-macos-arm64.zip --clobber

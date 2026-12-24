@@ -79,8 +79,8 @@ $exe = Join-Path $PWD 'target\dist\release\rewording.exe'
 
 # Shipping without the Visual C++ Redistributable means the exe must not
 # import its DLLs at load time; fail here if one creeps back in.
-$dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+$dumpbin = Get-Item "${env:ProgramFiles}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue |
+    Select-Object -First 1
 if (-not $dumpbin) { throw 'dumpbin.exe was not found under Visual Studio' }
 $imports = & $dumpbin.FullName /dependents $exe
 if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed' }
